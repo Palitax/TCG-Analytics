@@ -167,7 +167,9 @@ export class BulkScanner {
       // Candidate names for bilingual searching (EN + DE)
       const candidateNames = Array.from(new Set([cardNameClean, nameDe, nameEn].filter(Boolean)));
 
-      // Build rich code variants (padded, unpadded, hyphenated, compact)
+      // Build rich code variants (padded, unpadded, hyphenated, compact, and '+'-stripped e.g. SM4+ -> SM4)
+      const compactSetCode = parsedComp?.setCode ? parsedComp.setCode.replace(/[^A-Za-z0-9]/g, '') : '';
+      const hasDistinctCompactSet = Boolean(compactSetCode && compactSetCode !== parsedComp?.setCode);
       const rawCodeList = [
         code,
         parsedComp?.setCardCode || null,
@@ -175,6 +177,10 @@ export class BulkScanner {
         parsedComp?.setCode && parsedComp?.cardNum ? `${parsedComp.setCode}-${parsedComp.cardNum}` : null,
         parsedComp?.setCode && parsedComp?.cardNumPad ? `${parsedComp.setCode}${parsedComp.cardNumPad}` : null,
         parsedComp?.setCode && parsedComp?.cardNumPad ? `${parsedComp.setCode}-${parsedComp.cardNumPad}` : null,
+        hasDistinctCompactSet && parsedComp?.cardNumPad ? `${compactSetCode}${parsedComp.cardNumPad}` : null,
+        hasDistinctCompactSet && parsedComp?.cardNum ? `${compactSetCode}${parsedComp.cardNum}` : null,
+        hasDistinctCompactSet && parsedComp?.cardNumPad ? `${compactSetCode}-${parsedComp.cardNumPad}` : null,
+        hasDistinctCompactSet && parsedComp?.cardNum ? `${compactSetCode}-${parsedComp.cardNum}` : null,
         parsedComp?.setCode === '30C' && parsedComp?.cardNumPad ? `30THC${parsedComp.cardNumPad}` : null,
         parsedComp?.setCode?.endsWith('-P') && parsedComp?.cardNumPad ? `${parsedComp.cardNumPad}/${parsedComp.setCode}` : null,
         altCode,
@@ -189,6 +195,9 @@ export class BulkScanner {
       const numVariants = Array.from(
         new Set([parsedComp?.cardNumPad, parsedComp?.cardNum, pureFractionNum].filter(Boolean))
       );
+
+      // Reset manual flag before lookup so refreshing after manual price removal cleanly re-evaluates DB prices
+      item.isManualPrice = false;
 
       // =========================================================================
       // STAGE M: Synced Supabase `/Manual/*` & Local Manual Price Lookup (TOP PRIORITY)
@@ -282,7 +291,7 @@ export class BulkScanner {
         const safeFilter = filterParam.includes('=') ? filterParam : `card_id=ilike.${filterParam}`;
         try {
           const controller = new AbortController();
-          const timeoutId = setTimeout(() => controller.abort(), 1800);
+          const timeoutId = setTimeout(() => controller.abort(), 4500);
           const url = `${SUPABASE_URL}/rest/v1/price_history?select=price,scanned_at,comment,card_id&${safeFilter}&card_id=not.ilike.${encodeURIComponent(
             '/Manual/*'
           )}&order=scanned_at.desc&limit=10`;
@@ -351,33 +360,58 @@ export class BulkScanner {
 
       const hasStrictVariant = Boolean(parsedComp && parsedComp.variantTag);
 
-      // Stage 1: Combined Match (Set Name + Card Name + Code/Collector Number Variants)
+      // Stage 1: Combined Match (Set Name + Card Name + Code/Collector Number Variants, plus unnumbered Cardmarket URL fallback)
       if (!bestRecord && !hasStrictVariant && setNameClean) {
-        const cleanSetForSlug = setNameClean.replace(/\s*\([A-Z]{2}\)\s*$/i, '').trim();
-        const setSlug = cleanSetForSlug.replace(/[-_]/g, ' ').trim().replace(/\s+/g, '-');
-        const encSet = encodeURIComponent(`%${setSlug}%`);
+        // Extract candidate set slugs (including English set name in parentheses e.g. "Drachenwandel (Eevee Heroes)" -> "Eevee-Heroes")
+        const rawSetCandidates = [setNameClean.replace(/\s*\([A-Z]{2}\)\s*$/i, '').trim()];
+        const parenSetMatch = setNameClean.match(/\(([^)]{3,})\)/);
+        if (parenSetMatch && parenSetMatch[1] && !/^[A-Z]{2}$/i.test(parenSetMatch[1].trim())) {
+          rawSetCandidates.push(parenSetMatch[1].trim());
+          const outsideParen = setNameClean.replace(/\s*\([^)]*\)\s*/g, ' ').trim();
+          if (outsideParen) rawSetCandidates.push(outsideParen);
+        }
+        const setSlugs = Array.from(
+          new Set(
+            rawSetCandidates
+              .map((s) => s.replace(/[-_]/g, ' ').trim().replace(/\s+/g, '-'))
+              .filter((s) => s && !['Pokemon', 'OnePiece', 'Sammelkartenspiel', 'Pokemon-TCG'].includes(s))
+          )
+        );
 
-        for (const cand of candidateNames) {
-          const nameSlug = cand.replace(/[-_]/g, ' ').trim().replace(/\s+/g, '-');
-          const encName = encodeURIComponent(`%${nameSlug}%`);
+        for (const setSlug of setSlugs) {
+          const encSet = encodeURIComponent(`%${setSlug}%`);
 
-          for (const cv of fullCodeVariants) {
-            const encCv = encodeURIComponent(`%${cv}%`);
+          for (const cand of candidateNames) {
+            const nameSlug = cand.replace(/[-_]/g, ' ').trim().replace(/\s+/g, '-');
+            const encName = encodeURIComponent(`%${nameSlug}%`);
+
+            for (const cv of fullCodeVariants) {
+              const encCv = encodeURIComponent(`%${cv}%`);
+              bestRecord = await queryPriceHistory(
+                `and=(card_id.ilike.${encSet},card_id.ilike.${encName},or(card_id.ilike.${encCv},comment.ilike.${encCv}))`,
+                (row) => doesRecordMatchCardNumber(row, numVariants)
+              );
+              if (bestRecord) break;
+            }
+            if (bestRecord) break;
+
+            // Match Set + Card Name with collector number OR exact unnumbered Cardmarket URL (e.g. /Eevee-Heroes/Sylveon-V-V1, /Full-Metal-Wall/Slowbro, /25th-Anniversary-Collection/Flying-Pikachu-VMAX)
             bestRecord = await queryPriceHistory(
-              `and=(card_id.ilike.${encSet},card_id.ilike.${encName},or(card_id.ilike.${encCv},comment.ilike.${encCv}))`,
-              (row) => doesRecordMatchCardNumber(row, numVariants)
+              `and=(card_id.ilike.${encSet},card_id.ilike.${encName})`,
+              (row) => {
+                if (doesRecordMatchCardNumber(row, numVariants)) return true;
+                const lastPart = (row.card_id || '').split('/').pop() || '';
+                const stripped = lastPart.replace(/(?:-V\d+|-(?:Showcase|Signed|Epic|Alternate-Art|Parallel|Foil))+$/i, '');
+                // Only accept unnumbered URLs (no digits at end of card slug) whose exact slug matches the card name
+                if (!/\d+$/.test(stripped) && stripped.toLowerCase() === nameSlug.toLowerCase()) {
+                  return true;
+                }
+                return false;
+              }
             );
             if (bestRecord) break;
           }
           if (bestRecord) break;
-
-          if (!bestRecord && setSlug && !['Pokemon', 'OnePiece', 'Sammelkartenspiel', 'Pokemon-TCG'].includes(setSlug)) {
-            bestRecord = await queryPriceHistory(
-              `and=(card_id.ilike.${encSet},card_id.ilike.${encName})`,
-              (row) => doesRecordMatchCardNumber(row, numVariants)
-            );
-            if (bestRecord) break;
-          }
         }
       }
 

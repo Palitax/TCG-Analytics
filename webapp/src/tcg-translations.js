@@ -3299,9 +3299,13 @@ export const SET_TRANSLATIONS = {
   "s11a": "Incandescent Arcana (JP)",
   "s12": "Paradigm Trigger (JP)",
   "s12a": "VSTAR Universe (JP)",
+  "sm4": "GX Battle Boost (JP)",
+  "sm4+": "GX Battle Boost (JP)",
+  "sm9b": "Full Metal Wall (JP)",
   "sm11a": "Remix Bout (JP)",
   "sm11b": "Dream League (JP)",
   "sm12a": "Tag All Stars (JP)",
+  "pop3": "POP Series 3",
   "cel": "Celebrations",
   "crz": "Zenit der Könige",
   "pgo": "Pokémon GO"

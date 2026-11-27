@@ -346,8 +346,8 @@ export function extractCardCode(text) {
     return `${setGalleryMatch[1].toUpperCase()}${setGalleryMatch[2].toUpperCase()}`;
   }
 
-  // 0d. Description Explicit: <SetCode> #<CardNum>/<Denom> (e.g. "M2a #208/193", "SV11B #150/086", "s0 #002/030", "CBB4C #1301/07")
-  const descExplicit = cleanText.match(/\b([A-Za-z0-9.]{2,8})\s*#(\d{1,4})(?:\/(\d{1,4}))?\b/i);
+  // 0d. Description Explicit: <SetCode> #<CardNum>/<Denom> (e.g. "M2a #208/193", "SV11B #150/086", "SM4+ #070/114", "POP3 #13/17", "CBB4C #1301/07")
+  const descExplicit = cleanText.match(/\b([A-Za-z0-9.+]{2,8})\s*#(\d{1,4})(?:\/(\d{1,4}))?\b/i);
   if (descExplicit && /[A-Za-z]/.test(descExplicit[1]) && !NON_SET_TOKENS_RE.test(descExplicit[1])) {
     const sCode = descExplicit[1].toUpperCase();
     const rawNum = descExplicit[2];
@@ -359,8 +359,8 @@ export function extractCardCode(text) {
     return `${sCode}${padCardNumber(rawNum)}`;
   }
 
-  // 0e. Title Explicit: #<SetCode> [optional Rarity] <CardNum>/<Denom> (e.g. "#S1a 073/070", "#MBG AR 022/021", "#MC 754/742", "#s0 002/030")
-  const titleExplicit = cleanText.match(/#([A-Za-z0-9.]{2,8})\s+(?:(?:MA|SAR|SIR|AR|IR|UR|SSR|SR|RRR|RR|HR|CSR|CHR|TR|PR|SEC|SP|C|U|R)\s+)?(\d{1,4})(?:\/(\d{1,4}))?\b/i);
+  // 0e. Title Explicit: #<SetCode> [optional Rarity] <CardNum>/<Denom> (e.g. "#S1a 073/070", "#SM4+ 070/114", "#MBG AR 022/021", "#MC 754/742", "#s0 002/030")
+  const titleExplicit = cleanText.match(/#([A-Za-z0-9.+]{2,8})\s+(?:(?:MA|SAR|SIR|AR|IR|UR|SSR|SR|RRR|RR|HR|CSR|CHR|TR|PR|SEC|SP|C|U|R)\s+)?(\d{1,4})(?:\/(\d{1,4}))?\b/i);
   if (titleExplicit && /[A-Za-z]/.test(titleExplicit[1]) && !NON_SET_TOKENS_RE.test(titleExplicit[1])) {
     const sCode = titleExplicit[1].toUpperCase();
     const rawNum = titleExplicit[2];
@@ -391,7 +391,7 @@ export function extractCardCode(text) {
 
   // 3. Pokémon Japanese / Asian / New Gen alphanumeric set + number:
   // Includes Mega Evolution (m1-m6a, mc, mbg, mee, mem, mez, mf, asc, pbl, pfl, sp4, sek, s0, sv0d, m-p, sv-p, s-p, csv9.5c, 30c, sv10, sv11b, sv11w)
-  const KNOWN_SET_PATTERN = 'CSV\\d+(?:\\.\\d+)?C?|CBB\\d{1,2}[A-Za-z]?|CS\\d{1,2}[a-zA-Z]*|CSM|CSD|30C|AC\\d{1,2}[a-zA-Z]?|sv1[0-2][a-zA-Z]?|sv\\d[a-zA-Z]?|s1[0-2][a-zA-Z]?|s\\d[a-zA-Z]?|sm1[0-2][a-zA-Z]?|sm\\d[a-zA-Z]?|xy1[0-2][a-zA-Z]?|xy\\d[a-zA-Z]?|bw1[01][a-zA-Z]?|bw\\d[a-zA-Z]?|hgss\\d?|dp\\d?|ex\\d{1,2}|m\\d[a-zA-Z]?|me\\d{1,2}(?:\\.\\d+)?[a-zA-Z]?|M-P|SV-P|S-P|SM-P|XY-P|BW-P|SVP|SWSH|SWSHP|SMP|SM|XYP|XY|BWP|BW|DPP|DP|MEP|MBG|MEE|MEM|MEZ|MC|MF|ASC|PBL|PFL|SP\\d+|SEK|SVAL|PAF|OBF|PAR|TEF|TWM|PAL|SVI|SIT|LOR|ASR|BRS|FST|EVS|CRE|BST|SHF|VIV|CPA|DAA|RCL|SSH|DRI|JTG|PRE|SFA|SCR|SSP|MEW|CRZ|CEC|HIF|UNM|UNB|DET|TEU|LOT|DRM|CES|FLI|UPR|CRI|SLG|BUS|GRI|SUM|EVO|STS|FCO|GEN|BKP|BKT|AOR|ROS|DCR|PRC|PHF|FFI|FLF|LTR|PLB|PLF|PLS|BCR|DRV|DRX|DEX|NXD|NVI|EPO|BLW|CL|TM|UD|UL|SV|PL|SF|LA|MD|GE|SW|MT|PK|DF|CG|HP|LM|DS|UF|EM|DX|TRR|FRLG|HL|DR|SS|RS|SK|AQ|LC|N4|N3|N2|N1|GC|GH|B2|FO|JU|BS';
+  const KNOWN_SET_PATTERN = 'CSV\\d+(?:\\.\\d+)?C?|CBB\\d{1,2}[A-Za-z]?|CS\\d{1,2}[a-zA-Z]*|CSM|CSD|30C|AC\\d{1,2}[a-zA-Z]?|sv1[0-2][a-zA-Z]?|sv\\d[a-zA-Z]?|s1[0-2][a-zA-Z]?|s\\d[a-zA-Z]?|sm1[0-2][a-zA-Z]?\\+?|sm\\d[a-zA-Z]?\\+?|xy1[0-2][a-zA-Z]?|xy\\d[a-zA-Z]?|bw1[01][a-zA-Z]?|bw\\d[a-zA-Z]?|hgss\\d?|dp\\d?|ex\\d{1,2}|m\\d[a-zA-Z]?|me\\d{1,2}(?:\\.\\d+)?[a-zA-Z]?|M-P|SV-P|S-P|SM-P|XY-P|BW-P|SVP|SWSH|SWSHP|SMP|SM|XYP|XY|BWP|BW|DPP|DP|MEP|MBG|MEE|MEM|MEZ|MC|MF|ASC|PBL|PFL|SP\\d+|POP\\d+|SEK|SVAL|PAF|OBF|PAR|TEF|TWM|PAL|SVI|SIT|LOR|ASR|BRS|FST|EVS|CRE|BST|SHF|VIV|CPA|DAA|RCL|SSH|DRI|JTG|PRE|SFA|SCR|SSP|MEW|CRZ|CEC|HIF|UNM|UNB|DET|TEU|LOT|DRM|CES|FLI|UPR|CRI|SLG|BUS|GRI|SUM|EVO|STS|FCO|GEN|BKP|BKT|AOR|ROS|DCR|PRC|PHF|FFI|FLF|LTR|PLB|PLF|PLS|BCR|DRV|DRX|DEX|NXD|NVI|EPO|BLW|CL|TM|UD|UL|SV|PL|SF|LA|MD|GE|SW|MT|PK|DF|CG|HP|LM|DS|UF|EM|DX|TRR|FRLG|HL|DR|SS|RS|SK|AQ|LC|N4|N3|N2|N1|GC|GH|B2|FO|JU|BS';
 
   const jpSetNumRegex = new RegExp(`\\b(${KNOWN_SET_PATTERN})[-\\s]*(\\d{1,4})(?:\\/(\\d{1,4}))?\\b`, 'i');
   const jpSetNumMatch = cleanText.match(jpSetNumRegex);
@@ -511,18 +511,18 @@ export function extractCardName(title, description, rawCode) {
   clean = clean.replace(/#?\b(?:GG|TG)\d{1,3}\/(?:GG|TG)?\d{1,3}\b/gi, ' ');
   clean = clean.replace(/#?\b(?:30th\s*C|30C|CSV\d+(?:\.\d+)?\s*C?)\b/gi, ' ');
 
-  // Remove card number / code tags like "#S1a", "#130/170", "#OP05-119", "#PROMO", "#me02.5-220", standalone "#"
-  clean = clean.replace(/#[A-Za-z0-9\/\.\-_]+/g, ' ');
+  // Remove card number / code tags like "#S1a", "#SM4+", "#130/170", "#OP05-119", "#PROMO", "#me02.5-220", standalone "#"
+  clean = clean.replace(/#[A-Za-z0-9\/\.\-_+]+/g, ' ');
   clean = clean.replace(/(?:^|\s)#(?=\s|$)/g, ' ');
 
   // Remove bare fractions like "1301/07", "183/165", "002/070"
   clean = clean.replace(/\b\d{1,4}\/\d{2,4}\b/g, ' ').trim();
 
   // Remove "aus <Set>" or "from <Set>" phrases (do NOT match "in" or "de" which appear in "Friends in Paldea" / "Don Quichotte de Flamingo")
-  clean = clean.replace(/\s+(?:aus|from)\s+([A-Za-z0-9.\-_]+(?:\s+[A-Za-z0-9.\-_]+){0,3})$/i, '').trim();
+  clean = clean.replace(/\s+(?:aus|from)\s+([A-Za-z0-9.\-_+]+(?:\s+[A-Za-z0-9.\-_+]+){0,3})$/i, '').trim();
 
-  // Remove standalone set codes
-  clean = clean.replace(/\b(CBB\d{1,2}[A-Za-z]?|CS\d{1,2}[a-zA-Z]*|CSM|CSD|AC\d{1,2}[a-zA-Z]?|sv\d{1,2}[a-zA-Z]?|s\d{1,2}[a-zA-Z]?|sm\d{1,2}[a-zA-Z]?|xy\d{1,2}[a-zA-Z]?|bw\d{1,2}[a-zA-Z]?|hgss\d?|dp\d?|ex\d{1,2}|m\d[a-zA-Z]?|me\d+(?:\.\d+)?[a-zA-Z]?|OP\d{1,2}|ST\d{1,2}|EB\d{1,2}|PRB\d{1,2}|MBG|MEE|MEM|MEZ|MC|MF|ASC|PBL|PFL|SP\d+|SEK|SVAL|PAF|OBF|PAR|TEF|TWM|PAL|SVI|SIT|LOR|ASR|BRS|FST|EVS|CRE|BST|SHF|VIV|CPA|DAA|RCL|SSH|DRI|JTG|PRE|SFA|SCR|SSP|M-P|SV-P|S-P|SM-P|SVP|SWSH|SWSHP|SMP|XYP|BWP|DPP|MEW|CRZ|CEC|HIF|UNM|UNB|DET|TEU|LOT|DRM|CES|FLI|UPR|CRI|SLG|BUS|GRI|SUM|EVO|STS|FCO|GEN|BKP|BKT|AOR|ROS|DCR|PRC|PHF|FFI|FLF|LTR|PLB|PLF|PLS|BCR|DRV|DRX|DEX|NXD|NVI|EPO|BLW|TRR|FRLG)\b/gi, ' ').trim();
+  // Remove standalone set codes (NOTE: intentionally exclude "MEW" so the Pokémon name "Mew" is never stripped!)
+  clean = clean.replace(/\b(CBB\d{1,2}[A-Za-z]?|CS\d{1,2}[a-zA-Z]*|CSM|CSD|AC\d{1,2}[a-zA-Z]?|sv\d{1,2}[a-zA-Z]?|s\d{1,2}[a-zA-Z]?|sm\d{1,2}[a-zA-Z]?\+?|xy\d{1,2}[a-zA-Z]?|bw\d{1,2}[a-zA-Z]?|hgss\d?|dp\d?|ex\d{1,2}|m\d[a-zA-Z]?|me\d+(?:\.\d+)?[a-zA-Z]?|OP\d{1,2}|ST\d{1,2}|EB\d{1,2}|PRB\d{1,2}|POP\d+|MBG|MEE|MEM|MEZ|MC|MF|ASC|PBL|PFL|SP\d+|SEK|SVAL|PAF|OBF|PAR|TEF|TWM|PAL|SVI|SIT|LOR|ASR|BRS|FST|EVS|CRE|BST|SHF|VIV|CPA|DAA|RCL|SSH|DRI|JTG|PRE|SFA|SCR|SSP|M-P|SV-P|S-P|SM-P|SVP|SWSH|SWSHP|SMP|XYP|BWP|DPP|CRZ|CEC|HIF|UNM|UNB|DET|TEU|LOT|DRM|CES|FLI|UPR|CRI|SLG|BUS|GRI|SUM|EVO|STS|FCO|GEN|BKP|BKT|AOR|ROS|DCR|PRC|PHF|FFI|FLF|LTR|PLB|PLF|PLS|BCR|DRV|DRX|DEX|NXD|NVI|EPO|BLW|TRR|FRLG)\b/gi, ' ').trim();
 
   // Remove code if prepended or appended e.g. "MEW173 Mew ex" -> "Mew ex"
   if (rawCode) {
@@ -535,8 +535,8 @@ export function extractCardName(title, description, rawCode) {
   // Collapse multiple spaces before stripping trailing rarities
   clean = clean.replace(/\s+/g, ' ').trim();
 
-  // Remove trailing rarity tags in loop (e.g. "Ultra Rare", "SIR", "RRR", "AR", "MA", "PROMO", "C", "U", "R")
-  const trailingMultiRarityRe = /\s+(?:Special Illustration Rare|Illustration Rare|Ultra Rare|Double Rare|Hyper Rare|ACE SPEC|PROMO|Promo|MA|SAR|SIR|AR|IR|UR|SSR|SR|RRR|RR|HR|CSR|CHR|TR|PR|SEC|SP|[☆★⭐]+)\s*$/i;
+  // Remove trailing rarity tags in loop (e.g. "Ultra Rare", "SIR", "RRR", "AR", "MA", "PROMO", "None", "C", "U", "R")
+  const trailingMultiRarityRe = /\s+(?:Special Illustration Rare|Illustration Rare|Ultra Rare|Double Rare|Hyper Rare|ACE SPEC|PROMO|Promo|None|MA|SAR|SIR|AR|IR|UR|SSR|SR|RRR|RR|HR|CSR|CHR|TR|PR|SEC|SP|[☆★⭐]+)\s*$/i;
   while (trailingMultiRarityRe.test(clean)) {
     clean = clean.replace(trailingMultiRarityRe, '').trim();
   }
@@ -681,10 +681,10 @@ export function parseCardCodeComponents(codeStr, nameStr = '', setStr = '') {
   if (specialPrefix) {
     return makeStandard(specialPrefix[1], specialPrefix[2], specialPrefix[3]);
   }
-  // SP4 + 3-digit padded e.g. SP4004 or SP4-004
-  const spDeckMatch = cleanCode.match(/^(SP\d)(?:[-\s]+(\d{1,4})|(\d{3}))(?:\/(\d{1,4}))?$/i);
+  // SP4 / POP3 + 3-digit padded or separated e.g. SP4004, SP2004, POP3013, POP3-13
+  const spDeckMatch = cleanCode.match(/^(SP\d|POP\d)(?:[-\s]+(\d{1,4})|(\d{3})|(\d{1,2}))(?:\/(\d{1,4}))?$/i);
   if (spDeckMatch) {
-    return makeStandard(spDeckMatch[1], spDeckMatch[2] || spDeckMatch[3], spDeckMatch[4]);
+    return makeStandard(spDeckMatch[1], spDeckMatch[2] || spDeckMatch[3] || spDeckMatch[4], spDeckMatch[5]);
   }
 
   // 4c. Gallery codes: CRZGG27, LORTG05, CRZ-GG27
@@ -693,9 +693,9 @@ export function parseCardCodeComponents(codeStr, nameStr = '', setStr = '') {
     return makeStandard(galleryComp[1], galleryComp[2]);
   }
 
-  // 4d. Letter-suffixed Japanese/Asian set codes (unambiguous boundary between trailing letter of setCode and digits of cardNum):
-  // e.g. SV11B150, SV11W172, S12A127, S5A008, M2A208, SM11B036, M1S072, SV4K078
-  const letterSuffixSet = cleanCode.match(/^(SV1[0-2][A-Za-z]|SV\d[A-Za-z]|S1[0-2][A-Za-z]|S\d[A-Za-z]|SM1[0-2][A-Za-z]|SM\d[A-Za-z]|XY1[0-2][A-Za-z]|XY\d[A-Za-z]|BW1[01][A-Za-z]|BW\d[A-Za-z]|M\d[A-Za-z]|ME\d+(?:\.\d+)?[A-Za-z])[-\s]*(\d{1,4})(?:[\/-](\d{1,4}))?$/i);
+  // 4d. Letter-suffixed or '+'-suffixed Japanese/Asian set codes (unambiguous boundary between trailing letter/'+' of setCode and digits of cardNum):
+  // e.g. SV11B150, SV11W172, S12A127, S5A008, M2A208, SM11B036, SM4+070, SM3+051, M1S072, SV4K078
+  const letterSuffixSet = cleanCode.match(/^(SV1[0-2][A-Za-z]|SV\d[A-Za-z]|S1[0-2][A-Za-z]|S\d[A-Za-z]|SM1[0-2][A-Za-z]|SM\d[A-Za-z]|SM\d{1,2}\+|XY1[0-2][A-Za-z]|XY\d[A-Za-z]|BW1[01][A-Za-z]|BW\d[A-Za-z]|M\d[A-Za-z]|ME\d+(?:\.\d+)?[A-Za-z])[-\s]*(\d{1,4})(?:[\/-](\d{1,4}))?$/i);
   if (letterSuffixSet) {
     return makeStandard(letterSuffixSet[1], letterSuffixSet[2], letterSuffixSet[3]);
   }

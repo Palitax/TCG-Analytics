@@ -7,7 +7,7 @@ import { StreamOverlay } from './stream-overlay.js';
 import { extractCardCode, parseCardCodeComponents } from './csv-parser.js';
 import { formatCardMeta, translateCardName, translateSetName } from './tcg-translations.js';
 import { fetchTCGPlayerPrice, getTCGPlayerSearchUrl } from './tcgplayer-service.js';
-import { saveManualPrice, removeManualPrice } from './manual-prices.js';
+import { saveManualPrice, removeManualPrice, fetchRemoteManualPricesIndex } from './manual-prices.js';
 Chart.register(...registerables);
 
 // WebKit / motion animation safety wrapper
@@ -4292,6 +4292,8 @@ function renderBulkScanTab(container) {
     const origText = btnRefreshBulkDb.textContent;
     btnRefreshBulkDb.textContent = '🔄 DB wird durchsucht...';
     try {
+      // Always force-refresh the remote `/Manual/*` index from Supabase before scanning items
+      await fetchRemoteManualPricesIndex(true);
       const items = bulkScannerInstance.scanItems;
       const CONCURRENCY = 6;
       let currentIndex = 0;
