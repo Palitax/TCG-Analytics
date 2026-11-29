@@ -4425,11 +4425,152 @@ export function translateSetName(setStr, code = '', tcg = 'Pokemon', cardName = 
 }
 
 /**
+ * Classifies whether a card_id / URL path represents a Sealed Product (Display, UPC, ETB, Promo Box, Tin, etc.)
+ * or a Single Card.
+ */
+export function classifyProductFromId(cardId) {
+  const defaultSingle = {
+    isSealed: false,
+    productType: 'single',
+    productTypeLabel: 'Einzelkarte',
+    productGroup: 'singles',
+    categorySlug: 'Singles'
+  };
+  if (!cardId || typeof cardId !== 'string') return defaultSingle;
+
+  const clean = decodeURIComponent(cardId).trim();
+  const segments = clean.split('/').filter(Boolean);
+  if (segments.length === 0) return defaultSingle;
+
+  let categorySlug = '';
+  let productSlug = segments[segments.length - 1] || '';
+
+  // Manual Sealed paths: /Manual/Sealed/<TCG>/<Category>/<Slug>
+  if (segments[0].toLowerCase() === 'manual' && segments[1]?.toLowerCase() === 'sealed') {
+    categorySlug = segments[3] || segments[2] || 'Sealed';
+  } else {
+    const productsIdx = segments.findIndex(s => s.toLowerCase() === 'products');
+    if (productsIdx === -1 || !segments[productsIdx + 1]) {
+      return defaultSingle;
+    }
+    categorySlug = segments[productsIdx + 1];
+    if (categorySlug.toLowerCase() === 'singles' || categorySlug.toLowerCase() === 'search') {
+      return defaultSingle;
+    }
+  }
+
+  const cat = categorySlug.toLowerCase();
+  const slug = productSlug.toLowerCase();
+
+  if (cat === 'booster-boxes' || cat === 'display' || cat === 'displays' || cat.includes('booster-box')) {
+    return { isSealed: true, productType: 'display', productTypeLabel: 'Display', productGroup: 'display', categorySlug };
+  }
+  if (cat === 'cases' || cat === 'case') {
+    return { isSealed: true, productType: 'case', productTypeLabel: 'Case', productGroup: 'display', categorySlug };
+  }
+  if (cat === 'elite-trainer-boxes' || cat === 'etb' || cat.includes('elite-trainer')) {
+    return { isSealed: true, productType: 'etb', productTypeLabel: 'ETB', productGroup: 'etb', categorySlug };
+  }
+  if (cat === 'upc' || cat === 'ultra-premium-collection') {
+    return { isSealed: true, productType: 'upc', productTypeLabel: 'UPC', productGroup: 'upc-promo', categorySlug };
+  }
+  if (cat === 'box-sets' || cat === 'promo-box' || cat === 'promo-boxes' || cat === 'collection-boxes' || cat === 'gift-boxes' || cat === 'special-sets' || cat.includes('box-set')) {
+    if (/ultra[-_ ]?premium|\bupc\b/i.test(slug)) {
+      return { isSealed: true, productType: 'upc', productTypeLabel: 'UPC', productGroup: 'upc-promo', categorySlug };
+    }
+    if (/super[-_ ]?premium|\bspc\b/i.test(slug)) {
+      return { isSealed: true, productType: 'upc', productTypeLabel: 'Premium Box', productGroup: 'upc-promo', categorySlug };
+    }
+    if (/booster[-_ ]?bundle/i.test(slug)) {
+      return { isSealed: true, productType: 'bundle', productTypeLabel: 'Bundle', productGroup: 'upc-promo', categorySlug };
+    }
+    if (/elite[-_ ]?trainer|\betb\b/i.test(slug)) {
+      return { isSealed: true, productType: 'etb', productTypeLabel: 'ETB', productGroup: 'etb', categorySlug };
+    }
+    return { isSealed: true, productType: 'promo-box', productTypeLabel: 'Promo Box', productGroup: 'upc-promo', categorySlug };
+  }
+  if (cat === 'bundles' || cat === 'bundle' || cat === 'booster-bundles' || cat.includes('bundle')) {
+    return { isSealed: true, productType: 'bundle', productTypeLabel: 'Bundle', productGroup: 'upc-promo', categorySlug };
+  }
+  if (cat.includes('prerelease') || cat.includes('pre-release') || cat.includes('build-battle')) {
+    return { isSealed: true, productType: 'promo-box', productTypeLabel: 'Build & Battle', productGroup: 'upc-promo', categorySlug };
+  }
+  if (cat === 'tins' || cat === 'tin' || cat === 'mini-tins' || cat.includes('tin')) {
+    return { isSealed: true, productType: 'tin', productTypeLabel: 'Tin', productGroup: 'tin-blister', categorySlug };
+  }
+  if (cat === 'blisters' || cat === 'blister' || cat.includes('blister')) {
+    return { isSealed: true, productType: 'blister', productTypeLabel: 'Blister', productGroup: 'tin-blister', categorySlug };
+  }
+  if (cat === 'boosters' || cat === 'booster' || cat === 'booster-packs') {
+    return { isSealed: true, productType: 'booster', productTypeLabel: 'Booster', productGroup: 'booster-deck', categorySlug };
+  }
+  if (cat.includes('deck') || cat === 'intro-packs') {
+    return { isSealed: true, productType: 'deck', productTypeLabel: 'Deck', productGroup: 'booster-deck', categorySlug };
+  }
+  if (cat === 'lots' || cat === 'lot') {
+    return { isSealed: true, productType: 'lot', productTypeLabel: 'Lot', productGroup: 'sealed', categorySlug };
+  }
+  if (cat === 'sets' || cat === 'complete-sets') {
+    return { isSealed: true, productType: 'set', productTypeLabel: 'Set', productGroup: 'sealed', categorySlug };
+  }
+
+  return { isSealed: true, productType: 'sealed', productTypeLabel: 'Sealed', productGroup: 'sealed', categorySlug };
+}
+
+function formatSealedProductTitle(rawSlug = '') {
+  const spaced = String(rawSlug || '')
+    .replace(/[-_]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!spaced) return 'Sealed Produkt';
+
+  const UPPER_TOKENS = new Set([
+    'UPC', 'SPC', 'ETB', 'TCG', 'CCG', 'OP', 'EB', 'ST', 'PRB', 'SV', 'SWSH',
+    'XY', 'SM', 'EX', 'GX', 'VMAX', 'VSTAR', 'V', 'DE', 'EN', 'JP', 'FR', 'IT', 'ES', 'ZH', 'KO', 'OVP', 'II', 'III', 'IV'
+  ]);
+
+  return spaced
+    .split(' ')
+    .map(word => {
+      const upper = word.toUpperCase();
+      if (UPPER_TOKENS.has(upper)) return upper;
+      if (/^(OP|EB|ST|PRB|SV|SWSH|SM|XY|BW)\d+[A-Z]?$/i.test(word)) return upper;
+      return word;
+    })
+    .join(' ');
+}
+
+/**
  * Universal Card Metadata Formatter
- * Extracts clean localized name, set name, card code, and variant tag from any card representation
+ * Extracts clean localized name, set name, card code, and variant tag from any card or sealed product representation
  */
 export function formatCardMeta(cardId, rawName = '', rawSet = '', code = '', tcg = 'Pokemon') {
   let cleanId = decodeURIComponent(cardId || '').trim();
+  const productInfo = classifyProductFromId(cleanId);
+
+  // Fast-path for Sealed Products (Displays, UPCs, ETBs, Promo Boxes, Tins, Blisters, Boosters, Decks, Cases)
+  if (productInfo.isSealed) {
+    const segments = cleanId.split('/').filter(Boolean);
+    const slug = segments[segments.length - 1] || '';
+    const title = (rawName && rawName.trim() && rawName.trim().toLowerCase() !== 'karte')
+      ? rawName.trim()
+      : formatSealedProductTitle(slug);
+
+    return {
+      nameDe: title,
+      nameEn: title,
+      setNameDe: '',
+      cardCode: '',
+      variant: null,
+      variantLabel: '',
+      isSealed: true,
+      productType: productInfo.productType,
+      productTypeLabel: productInfo.productTypeLabel,
+      productGroup: productInfo.productGroup,
+      fullTitle: `${title} (${productInfo.productTypeLabel})`,
+    };
+  }
+
   let extractedSetSlug = '';
   let extractedCardSlug = cleanId;
 
@@ -4517,6 +4658,10 @@ export function formatCardMeta(cardId, rawName = '', rawSet = '', code = '', tcg
     cardCode: cleanCode,
     variant: variantTag,
     variantLabel,
+    isSealed: false,
+    productType: 'single',
+    productTypeLabel: 'Einzelkarte',
+    productGroup: 'singles',
     fullTitle: `${nameDe}${setNameDe ? ` (${setNameDe})` : ''}${variantTag ? ` • ${variantTag}` : ''}`,
   };
 }

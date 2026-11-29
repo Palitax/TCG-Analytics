@@ -92,7 +92,8 @@ const CONDITION_NAMES = {
   "GD": "Good",
   "LP": "Light Played",
   "PL": "Played",
-  "PO": "Poor"
+  "PO": "Poor",
+  "SEALED": "Sealed (OVP)"
 };
 
 // Map language codes to labels in Cardmarket (Expanded with JP, ZH, KO)
@@ -138,7 +139,75 @@ const COUNTRY_NAMES = {
   "NO": ["Norwegen", "Norway", "Norvège", "Noruega", "Norvegia"]
 };
 
-// Extract TCG name and normalized card ID from pathname
+const NON_PRODUCT_CATEGORIES = new Set([
+  'search',
+  'expansions',
+  'wants',
+  'users',
+  'shoppingcart',
+  'orders',
+  'sell'
+]);
+
+function classifySealedCategory(categorySlug, productSlug = '') {
+  const cat = (categorySlug || '').toLowerCase();
+  const slug = (productSlug || '').toLowerCase();
+
+  if (cat === 'singles') {
+    return { isSealed: false, productType: 'single', productTypeLabel: 'Einzelkarte' };
+  }
+  if (cat === 'booster-boxes' || cat === 'displays' || cat.includes('booster-box')) {
+    return { isSealed: true, productType: 'display', productTypeLabel: 'Display' };
+  }
+  if (cat === 'elite-trainer-boxes' || cat.includes('elite-trainer')) {
+    return { isSealed: true, productType: 'etb', productTypeLabel: 'ETB' };
+  }
+  if (cat === 'box-sets' || cat === 'collection-boxes' || cat === 'gift-boxes' || cat === 'special-sets' || cat.includes('box-set')) {
+    if (/ultra[-_ ]?premium|\bupc\b/i.test(slug)) {
+      return { isSealed: true, productType: 'upc', productTypeLabel: 'UPC' };
+    }
+    if (/super[-_ ]?premium|\bspc\b/i.test(slug)) {
+      return { isSealed: true, productType: 'upc', productTypeLabel: 'Premium Box' };
+    }
+    if (/booster[-_ ]?bundle/i.test(slug)) {
+      return { isSealed: true, productType: 'bundle', productTypeLabel: 'Bundle' };
+    }
+    if (/elite[-_ ]?trainer|\betb\b/i.test(slug)) {
+      return { isSealed: true, productType: 'etb', productTypeLabel: 'ETB' };
+    }
+    return { isSealed: true, productType: 'promo-box', productTypeLabel: 'Promo Box' };
+  }
+  if (cat === 'tins' || cat === 'mini-tins' || cat.includes('tin')) {
+    return { isSealed: true, productType: 'tin', productTypeLabel: 'Tin' };
+  }
+  if (cat === 'blisters' || cat.includes('blister')) {
+    return { isSealed: true, productType: 'blister', productTypeLabel: 'Blister' };
+  }
+  if (cat === 'boosters' || cat === 'booster-packs') {
+    return { isSealed: true, productType: 'booster', productTypeLabel: 'Booster' };
+  }
+  if (cat === 'bundles' || cat === 'booster-bundles' || cat.includes('bundle')) {
+    return { isSealed: true, productType: 'bundle', productTypeLabel: 'Bundle' };
+  }
+  if (cat.includes('deck') || cat === 'intro-packs') {
+    return { isSealed: true, productType: 'deck', productTypeLabel: 'Deck' };
+  }
+  if (cat === 'cases' || cat.includes('case')) {
+    return { isSealed: true, productType: 'case', productTypeLabel: 'Case' };
+  }
+  if (cat.includes('prerelease') || cat.includes('pre-release') || cat.includes('build-battle')) {
+    return { isSealed: true, productType: 'promo-box', productTypeLabel: 'Build & Battle' };
+  }
+  if (cat === 'lots') {
+    return { isSealed: true, productType: 'lot', productTypeLabel: 'Lot' };
+  }
+  if (cat === 'sets' || cat === 'complete-sets') {
+    return { isSealed: true, productType: 'set', productTypeLabel: 'Set' };
+  }
+  return { isSealed: true, productType: 'sealed', productTypeLabel: 'Sealed' };
+}
+
+// Extract TCG name, normalized card/product ID, and product classification from pathname
 function getTcgAndCardId() {
   const path = window.location.pathname;
   const parts = path.split('/').filter(p => p.length > 0);
@@ -149,7 +218,42 @@ function getTcgAndCardId() {
   }
   const tcg = parts.length > 0 ? parts[0] : 'Magic';
   const cardId = '/' + parts.join('/');
-  return { tcg, cardId };
+
+  const productsIdx = parts.findIndex(p => p.toLowerCase() === 'products');
+  const categorySlug = productsIdx !== -1 ? (parts[productsIdx + 1] || '') : '';
+  const trailingSegments = productsIdx !== -1 ? parts.slice(productsIdx + 2) : [];
+  const productSlug = trailingSegments.length > 0 ? trailingSegments[trailingSegments.length - 1] : '';
+
+  const catLower = categorySlug.toLowerCase();
+  const hasValidCategory = Boolean(categorySlug) && !NON_PRODUCT_CATEGORIES.has(catLower);
+  const hasValidDepth = catLower === 'singles' ? trailingSegments.length >= 2 : trailingSegments.length >= 1;
+  const isProductUrl = productsIdx !== -1 && hasValidCategory && hasValidDepth;
+
+  const classification = classifySealedCategory(categorySlug, productSlug);
+
+  return {
+    tcg,
+    cardId,
+    categorySlug,
+    productSlug,
+    isProductUrl,
+    ...classification
+  };
+}
+
+function isProductDetailPage() {
+  const info = getTcgAndCardId();
+  if (!info.isProductUrl) return false;
+
+  // Verify this is an actual product detail page rather than a category/expansion browse table
+  const hasDetailMarkers = Boolean(
+    document.querySelector('#articlesTable, .article-row, [id^="articleRow"], #tabContent-info, .info-list-container, dl.labeled, .product-image')
+  );
+  const isBrowseTableOnly = Boolean(
+    document.querySelector('#ProductListTable, .table-striped.product-table') &&
+    !document.querySelector('#articlesTable, .article-row, [id^="articleRow"]')
+  );
+  return hasDetailMarkers && !isBrowseTableOnly;
 }
 
 // Scrape available languages from the Cardmarket filter sidebar checkboxes
@@ -314,12 +418,12 @@ function getSidebarState() {
 }
 
 // Synchronize selected overlay preferences to Cardmarket's native sidebar checkboxes and submit
-async function applySidebarFilter(newPrefs) {
+async function applySidebarFilter(newPrefs, isSealed = false) {
   const url = new URL(window.location.href);
   const params = url.searchParams;
   let changed = false;
 
-  console.log("applySidebarFilter: Applying overlay preferences via URL query parameters:", newPrefs);
+  console.log("applySidebarFilter: Applying overlay preferences via URL query parameters:", newPrefs, { isSealed });
 
   // 1. Sync location (Germany ID = 7)
   const currentLocationParam = params.get('sellerCountry');
@@ -382,25 +486,27 @@ async function applySidebarFilter(newPrefs) {
     changed = true;
   }
 
-  // 3. Sync minCondition
-  const CONDITION_URL_MAP = {
-    "MT": "1",
-    "NM": "2",
-    "EX": "3",
-    "GD": "4",
-    "LP": "5",
-    "PL": "6",
-    "PO": "7"
-  };
-  const currentMinConditionParam = params.get('minCondition');
-  const targetMinConditionParam = CONDITION_URL_MAP[newPrefs.condition] || null;
-  if (currentMinConditionParam !== targetMinConditionParam) {
-    if (targetMinConditionParam) {
-      params.set('minCondition', targetMinConditionParam);
-    } else {
-      params.delete('minCondition');
+  // 3. Sync minCondition (only applicable to single cards, never sealed products)
+  if (!isSealed) {
+    const CONDITION_URL_MAP = {
+      "MT": "1",
+      "NM": "2",
+      "EX": "3",
+      "GD": "4",
+      "LP": "5",
+      "PL": "6",
+      "PO": "7"
+    };
+    const currentMinConditionParam = params.get('minCondition');
+    const targetMinConditionParam = CONDITION_URL_MAP[newPrefs.condition] || null;
+    if (currentMinConditionParam !== targetMinConditionParam) {
+      if (targetMinConditionParam) {
+        params.set('minCondition', targetMinConditionParam);
+      } else {
+        params.delete('minCondition');
+      }
+      changed = true;
     }
-    changed = true;
   }
 
   if (changed) {
@@ -582,6 +688,26 @@ function extractLanguage(productInfoCell) {
   return 'EN';
 }
 
+function parseEuroPriceText(text) {
+  if (!text || !text.includes('€')) return null;
+  const match = text.match(/(\d{1,3}(?:\.\d{3})*,\d{1,2}|\d+,\d{1,2}|\d{1,3}(?:,\d{3})*\.\d{1,2}|\d+(?:\.\d{1,2})?)\s*€/);
+  if (!match) return null;
+  let numStr = match[1];
+  if (numStr.includes(',') && numStr.includes('.')) {
+    if (numStr.lastIndexOf(',') > numStr.lastIndexOf('.')) {
+      // European format e.g. 1.250,00
+      numStr = numStr.replace(/\./g, '').replace(',', '.');
+    } else {
+      // US format e.g. 1,250.00
+      numStr = numStr.replace(/,/g, '');
+    }
+  } else if (numStr.includes(',')) {
+    numStr = numStr.replace(',', '.');
+  }
+  const parsed = parseFloat(numStr);
+  return (!isNaN(parsed) && parsed > 0) ? parsed : null;
+}
+
 function extractPriceFromRow(row) {
   if (!row) return null;
 
@@ -596,16 +722,9 @@ function extractPriceFromRow(row) {
     if (el.closest('.col-seller, .product-info, .col-product, .article-comment, .comment, [class*="comment"], .shipping-info, .seller-name')) {
       continue;
     }
-    const text = el.textContent.trim();
-    if (text.includes('€')) {
-      const match = text.match(/(\d+(?:[.,]\d+)?)\s*€/);
-      if (match) {
-        const cleaned = match[1].replace(/\./g, '').replace(',', '.');
-        const parsed = parseFloat(cleaned);
-        if (!isNaN(parsed) && parsed > 0) {
-          return parsed;
-        }
-      }
+    const parsed = parseEuroPriceText(el.textContent.trim());
+    if (parsed !== null) {
+      return parsed;
     }
   }
 
@@ -615,24 +734,20 @@ function extractPriceFromRow(row) {
     if (el.closest('.col-seller, .product-info, .col-product, .article-comment, .comment, [class*="comment"], .shipping-info, .seller-name')) {
       continue;
     }
-    const text = el.textContent.trim();
-    if (text.includes('€')) {
-      const cleaned = text.replace('€', '').replace(/\s/g, '').replace(/\./g, '').replace(',', '.');
-      const parsed = parseFloat(cleaned);
-      if (!isNaN(parsed) && parsed > 0) {
-        return parsed;
-      }
+    const parsed = parseEuroPriceText(el.textContent.trim());
+    if (parsed !== null) {
+      return parsed;
     }
   }
   return null;
 }
 
 // Scrape the DOM for the first offer matching target conditions
-function scrapePrice(targetCondition, targetLocation, targetLanguages) {
+function scrapePrice(targetCondition, targetLocation, targetLanguages, isSealed = false) {
   // ONLY match top-level article rows to avoid scanning sub-rows!
   const rows = document.querySelectorAll('.article-row, [id^="articleRow"]');
 
-  console.log(`scrapePrice: Starting scan on ${rows.length} rows. Target: Cond=${targetCondition}, Loc=${targetLocation}, Langs=[${targetLanguages.join(', ')}]`);
+  console.log(`scrapePrice: Starting scan on ${rows.length} rows. Target: Cond=${targetCondition}, Loc=${targetLocation}, Langs=[${targetLanguages.join(', ')}], Sealed=${isSealed}`);
 
   for (let rowIndex = 0; rowIndex < rows.length; rowIndex++) {
     const row = rows[rowIndex];
@@ -646,35 +761,38 @@ function scrapePrice(targetCondition, targetLocation, targetLanguages) {
       continue;
     }
 
-    // 2. Locate product info cell & verify card condition matches target (minimum condition logic: target or better)
+    // 2. Locate product info cell & verify card condition matches target (skipped for sealed products)
     const productInfoCell = row.querySelector('.col-product, .product-info') || 
                             row.querySelector('.col-sellerProductInfo .col-product') ||
                             row.querySelector('.col-sellerProductInfo div.row > div:nth-child(2)') ||
                             row.querySelector('td:nth-child(2)');
 
-    const CONDITION_RANK = {
-      "MT": 1,
-      "NM": 2,
-      "EX": 3,
-      "GD": 4,
-      "LP": 5,
-      "PL": 6,
-      "PO": 7
-    };
-    let conditionMatches = false;
-    const foundConditionCode = extractRowCondition(row, productInfoCell);
+    let foundConditionCode = 'SEALED';
+    if (!isSealed) {
+      const CONDITION_RANK = {
+        "MT": 1,
+        "NM": 2,
+        "EX": 3,
+        "GD": 4,
+        "LP": 5,
+        "PL": 6,
+        "PO": 7
+      };
+      let conditionMatches = false;
+      foundConditionCode = extractRowCondition(row, productInfoCell);
 
-    if (foundConditionCode) {
-      const targetVal = CONDITION_RANK[targetCondition] || 7;
-      const foundVal = CONDITION_RANK[foundConditionCode] || 7;
-      if (foundVal <= targetVal) {
-        conditionMatches = true;
+      if (foundConditionCode) {
+        const targetVal = CONDITION_RANK[targetCondition] || 7;
+        const foundVal = CONDITION_RANK[foundConditionCode] || 7;
+        if (foundVal <= targetVal) {
+          conditionMatches = true;
+        }
       }
+
+      if (!conditionMatches) continue;
     }
 
-    if (!conditionMatches) continue;
-
-    // 3. Verify card language matches target
+    // 3. Verify card/product language matches target
     const matchedLanguage = extractLanguage(productInfoCell);
 
     if (targetLanguages && !targetLanguages.includes('ALL') && !targetLanguages.includes(matchedLanguage)) {
@@ -758,9 +876,12 @@ function updateOverlay(status, details = {}) {
     isMarked = false,
     isInCollection = false,
     isAdmin = false,
-    isManualOverride = false
+    isManualOverride = false,
+    isSealed = false,
+    productTypeLabel = 'Sealed'
   } = details;
 
+  const itemNoun = isSealed ? 'Produkt' : 'Karte';
   const dotClass = blocked ? 'blocked' : 'active';
   const dotTitle = blocked ? 'Automatische Scans blockiert (1 Scan pro Tag)' : 'Automatische Scans aktiv';
   
@@ -770,11 +891,22 @@ function updateOverlay(status, details = {}) {
     blockIndicatorHtml = `<span class="cm-tracker-block-badge" title="Scans sind auf einmal pro Tag begrenzt. Nächster automatischer Scan erst nach Ablauf der Sperre.">Sperre aktiv (noch ${timeFormatted})</span>`;
   }
 
+  const sealedBadgeHtml = isSealed
+    ? `<span class="cm-tracker-sealed-badge" title="Sealed-Produkt Modus (${escapeHtml(productTypeLabel)})">
+         <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+           <path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/>
+           <path d="m3.3 7 8.7 5 8.7-5"/>
+           <path d="M12 22V12"/>
+         </svg>
+         <span>${escapeHtml(productTypeLabel)}</span>
+       </span>`
+    : '';
+
   const adminBadgeHtml = isAdmin 
     ? `<span class="cm-tracker-admin-badge" style="background:#fb8500;color:#000000;font-size:0.6rem;padding:2px 5px;border-radius:3px;font-weight:bold;margin-left:6px;box-shadow:0 1px 3px rgba(0,0,0,0.3);">Admin</span>` 
     : `<span class="cm-tracker-admin-badge" style="background:#444444;color:#aaaaaa;font-size:0.6rem;padding:2px 5px;border-radius:3px;margin-left:6px;">User</span>`;
 
-  const starTitle = isMarked ? 'Karte von Merkliste entfernen' : 'Karte auf Merkliste speichern';
+  const starTitle = isMarked ? `${itemNoun} von Merkliste entfernen` : `${itemNoun} auf Merkliste speichern`;
   const starClass = isMarked ? 'cm-btn-bookmark marked' : 'cm-btn-bookmark';
   const starSvg = isMarked 
     ? `<svg class="cm-star-icon" viewBox="0 0 24 24" fill="#facc15" stroke="#facc15" stroke-width="2">
@@ -784,7 +916,7 @@ function updateOverlay(status, details = {}) {
          <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
        </svg>`;
 
-  const collectionTitle = isInCollection ? 'Karte aus Collection entfernen' : 'Karte zu Collection hinzufügen';
+  const collectionTitle = isInCollection ? `${itemNoun} aus Collection entfernen` : `${itemNoun} zu Collection hinzufügen`;
   const collectionClass = isInCollection ? 'cm-btn-collection collected' : 'cm-btn-collection';
   const collectionSvg = isInCollection
     ? `<svg class="cm-collection-icon" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
@@ -797,9 +929,10 @@ function updateOverlay(status, details = {}) {
 
   const headerHtml = `
     <div class="cm-tracker-header" style="display: flex; align-items: center; justify-content: space-between; width: 100%;">
-      <div style="display: flex; align-items: center; gap: 8px;">
+      <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
         <span class="cm-tracker-dot ${dotClass}" title="${dotTitle}"></span>
         <span class="cm-tracker-title">TCG Card Tracker</span>
+        ${sealedBadgeHtml}
         ${adminBadgeHtml}
         ${blockIndicatorHtml}
       </div>
@@ -873,7 +1006,8 @@ function updateOverlay(status, details = {}) {
 
     const sellerFlag = getFlagHtml('seller', matchedCountry);
     const langFlag = getFlagHtml('language', matchedLanguage);
-    const displayMatchedCondition = matchedCondition || 'Unbekannt';
+    const displayMatchedCondition = isSealed ? 'SEALED' : (matchedCondition || 'Unbekannt');
+    const displayMatchedCondLabel = displayMatchedCondition === 'SEALED' ? 'OVP' : displayMatchedCondition;
     const manualTagHtml = isManualOverride
       ? `<span class="cm-tile-tag cm-tag-manual" title="Manuell ausgewähltes Angebot – automatisches Überschreiben durch günstigere Angebote ist für 24 Std. gesperrt (Force Sync hebt die Sperre auf).">Manuell gesetzt</span>`
       : '';
@@ -896,10 +1030,10 @@ function updateOverlay(status, details = {}) {
               <span class="cm-tile-meta-label">Verkäufer:</span>
               <span class="cm-tile-meta-value">${sellerFlag} (${matchedCountry})</span>
             </div>
-            <div class="cm-tile-meta-item" title="Sprache und Zustand der Karte">
-              <span class="cm-tile-meta-label">Karte:</span>
+            <div class="cm-tile-meta-item" title="${isSealed ? 'Sprache und Zustand (Originalverpackt)' : 'Sprache und Zustand der Karte'}">
+              <span class="cm-tile-meta-label">${itemNoun}:</span>
               <span class="cm-tile-meta-value">${langFlag} (${matchedLanguage})</span>
-              <span class="cm-tile-meta-cond cm-tracker-badge cm-cond-${displayMatchedCondition}">${displayMatchedCondition}</span>
+              <span class="cm-tile-meta-cond cm-tracker-badge cm-cond-${displayMatchedCondition}">${displayMatchedCondLabel}</span>
             </div>
           </div>
         </div>
@@ -913,7 +1047,8 @@ function updateOverlay(status, details = {}) {
     if (history.length >= 2 && firstPrice !== null) {
       const firstSellerFlag = getFlagHtml('seller', firstCountry);
       const firstLangFlag = getFlagHtml('language', firstLanguage);
-      const displayFirstCondition = firstCondition || 'Unbekannt';
+      const displayFirstCondition = isSealed ? 'SEALED' : (firstCondition || 'Unbekannt');
+      const displayFirstCondLabel = displayFirstCondition === 'SEALED' ? 'OVP' : displayFirstCondition;
       const firstDateStr = firstScannedAt ? new Date(firstScannedAt).toLocaleDateString('de-DE', {
         day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit'
       }) : '';
@@ -933,10 +1068,10 @@ function updateOverlay(status, details = {}) {
                 <span class="cm-tile-meta-label">Verkäufer:</span>
                 <span class="cm-tile-meta-value">${firstSellerFlag} (${firstCountry})</span>
               </div>
-              <div class="cm-tile-meta-item" title="Kartensprache und Zustand beim ersten Scan">
-                <span class="cm-tile-meta-label">Karte:</span>
+              <div class="cm-tile-meta-item" title="${isSealed ? 'Sprache und Zustand beim ersten Scan' : 'Kartensprache und Zustand beim ersten Scan'}">
+                <span class="cm-tile-meta-label">${itemNoun}:</span>
                 <span class="cm-tile-meta-value">${firstLangFlag} (${firstLanguage})</span>
-                <span class="cm-tile-meta-cond cm-tracker-badge cm-cond-${displayFirstCondition}">${displayFirstCondition}</span>
+                <span class="cm-tile-meta-cond cm-tracker-badge cm-cond-${displayFirstCondition}">${displayFirstCondLabel}</span>
               </div>
             </div>
           </div>
@@ -1007,7 +1142,8 @@ function updateOverlay(status, details = {}) {
 
       // Determine flag next to Preisentwicklung instead of text
       const flagHtml = selectedLanguage !== 'ALL' ? getFlagHtml('language', selectedLanguage) : '';
-      const condBadgeHtml = `<span class="cm-tile-meta-cond cm-tracker-badge cm-cond-${selectedCondition}" style="margin-left: 8px; vertical-align: middle;">${selectedCondition}</span>`;
+      const chartCondLabel = selectedCondition === 'SEALED' ? 'OVP' : selectedCondition;
+      const condBadgeHtml = `<span class="cm-tile-meta-cond cm-tracker-badge cm-cond-${selectedCondition}" style="margin-left: 8px; vertical-align: middle;">${chartCondLabel}</span>`;
 
       chartHtml = `
         <div class="cm-tracker-chart-container">
@@ -1074,7 +1210,8 @@ function updateOverlay(status, details = {}) {
       `;
     } else {
       const flagHtml = selectedLanguage !== 'ALL' ? getFlagHtml('language', selectedLanguage) : '';
-      const condBadgeHtml = `<span class="cm-tile-meta-cond cm-tracker-badge cm-cond-${selectedCondition}" style="margin-left: 8px; vertical-align: middle;">${selectedCondition}</span>`;
+      const chartCondLabel = selectedCondition === 'SEALED' ? 'OVP' : selectedCondition;
+      const condBadgeHtml = `<span class="cm-tile-meta-cond cm-tracker-badge cm-cond-${selectedCondition}" style="margin-left: 8px; vertical-align: middle;">${chartCondLabel}</span>`;
       
       chartHtml = `
         <div class="cm-tracker-chart-container empty-chart">
@@ -1109,11 +1246,16 @@ function updateOverlay(status, details = {}) {
     `;
   }
 
-  activeOverlay.innerHTML = `
-    ${headerHtml}
-    <div class="cm-tracker-body">
-      <!-- Injected Dropdown Controls -->
-      <div class="cm-tracker-controls">
+  const conditionControlHtml = isSealed
+    ? `
+        <div class="cm-control-item">
+          <label>Produkttyp:</label>
+          <div class="cm-sealed-cond-pill" title="Sealed-Produkte auf Cardmarket haben keinen Einzelkarten-Zustand (immer OVP)">
+            <span>${escapeHtml(productTypeLabel)} · OVP</span>
+          </div>
+        </div>
+      `
+    : `
         <div class="cm-control-item">
           <label>Min. Zustand:</label>
           <select id="cm-select-condition" class="cm-dropdown">
@@ -1126,6 +1268,14 @@ function updateOverlay(status, details = {}) {
             <option value="PO" ${selectedCondition === 'PO' ? 'selected' : ''}>PO (Poor)</option>
           </select>
         </div>
+      `;
+
+  activeOverlay.innerHTML = `
+    ${headerHtml}
+    <div class="cm-tracker-body">
+      <!-- Injected Dropdown Controls -->
+      <div class="cm-tracker-controls">
+        ${conditionControlHtml}
 
         <div class="cm-control-item">
           <label>Verkäufer:</label>
@@ -1221,24 +1371,31 @@ function attachListeners() {
   const selectCondition = document.getElementById('cm-select-condition');
   const selectLocation = document.getElementById('cm-select-location');
   const selectLanguage = document.getElementById('cm-select-language');
+  const { isSealed } = getTcgAndCardId();
  
-  if (!selectCondition || !selectLocation || !selectLanguage) return;
+  if (!selectLocation || !selectLanguage) return;
 
   const saveAndRefresh = async () => {
-    const newPrefs = {
-      condition: selectCondition.value,
+    const storageKey = 'preferences_' + currentUserId;
+    const { [storageKey]: existingPrefs = {} } = await chrome.storage.local.get(storageKey);
+
+    const effectiveCondition = isSealed
+      ? 'SEALED'
+      : (selectCondition?.value || existingPrefs?.condition || 'NM');
+
+    const globalPrefsToSave = {
+      condition: isSealed ? (existingPrefs?.condition || 'NM') : effectiveCondition,
       location: selectLocation.value,
       language: selectLanguage.value
     };
 
-    const storageKey = 'preferences_' + currentUserId;
-    await chrome.storage.local.set({ [storageKey]: newPrefs });
+    await chrome.storage.local.set({ [storageKey]: globalPrefsToSave });
 
     const isReloading = await applySidebarFilter({
-      condition: newPrefs.condition,
-      location: newPrefs.location,
-      languages: [newPrefs.language]
-    });
+      condition: effectiveCondition,
+      location: selectLocation.value,
+      languages: [selectLanguage.value]
+    }, isSealed);
     if (!isReloading) {
       runScan();
     }
@@ -1248,7 +1405,9 @@ function attachListeners() {
     const sidebar = getSidebarState();
     const sidebarLanguage = sidebar.languages && !sidebar.languages.includes('ALL') ? sidebar.languages[0] : 'ALL';
     return {
-      activeCond: selectCondition?.value || activeOverlayDetails?.selectedCondition || sidebar.condition || 'NM',
+      activeCond: isSealed
+        ? 'SEALED'
+        : (selectCondition?.value || activeOverlayDetails?.selectedCondition || sidebar.condition || 'NM'),
       activeLoc: selectLocation?.value || activeOverlayDetails?.selectedLocation || sidebar.location || 'DE',
       activeLang: selectLanguage?.value || activeOverlayDetails?.selectedLanguage || sidebarLanguage || 'ALL'
     };
@@ -1425,6 +1584,8 @@ function findMatchingOfferRowElement(targetPrice, targetComment = '') {
 
 // Execute active scan sequence matching interactive selection criteria
 async function runScan(force = false, options = {}) {
+  if (!isProductDetailPage()) return;
+
   const { skipUpload = false } = options;
 
   chrome.runtime.sendMessage({ action: "getSession" }, async (response) => {
@@ -1441,12 +1602,12 @@ async function runScan(force = false, options = {}) {
     currentUserId = response.user.id;
     const storageKey = 'preferences_' + currentUserId;
     const cardPrefsKey = 'card_preferences_' + currentUserId;
-    const { tcg, cardId } = getTcgAndCardId();
+    const { tcg, cardId, isSealed, productTypeLabel } = getTcgAndCardId();
 
     // Load saved settings (global and card-specific)
     const { [storageKey]: prefs, [cardPrefsKey]: cardPrefs = {} } = await chrome.storage.local.get([storageKey, cardPrefsKey]);
     const cardSpecific = cardPrefs[cardId] || {};
-    let savedCondition = cardSpecific.condition || prefs?.condition || 'NM';
+    let savedCondition = isSealed ? 'SEALED' : (cardSpecific.condition || prefs?.condition || 'NM');
     let savedLocation = cardSpecific.location || prefs?.location || 'DE';
     
     // Support migrating from array layout to single string layout:
@@ -1457,11 +1618,11 @@ async function runScan(force = false, options = {}) {
 
     // Verify if savedLanguage is available, if not reset to ALL
     if (savedLanguage !== 'ALL' && !availableLangs.includes(savedLanguage)) {
-      console.log(`Saved language "${savedLanguage}" is not available for this card. Resetting language to "ALL".`);
+      console.log(`Saved language "${savedLanguage}" is not available for this product. Resetting language to "ALL".`);
       savedLanguage = 'ALL';
-      // Save the updated preference immediately
+      // Save the updated preference immediately (preserve Singles condition when on a sealed page)
       const newPrefs = {
-        condition: savedCondition,
+        condition: isSealed ? (prefs?.condition || 'NM') : savedCondition,
         location: savedLocation,
         language: savedLanguage
       };
@@ -1474,7 +1635,7 @@ async function runScan(force = false, options = {}) {
     const urlParams = new URLSearchParams(window.location.search);
     const hasUrlLocation = urlParams.has('sellerCountry');
     const hasUrlLanguage = urlParams.has('language');
-    const hasUrlCondition = urlParams.has('minCondition');
+    const hasUrlCondition = !isSealed && urlParams.has('minCondition');
 
     let prefsUpdated = false;
 
@@ -1493,25 +1654,29 @@ async function runScan(force = false, options = {}) {
     }
 
     if (prefsUpdated) {
-      const newPrefs = {
-        condition: savedCondition,
+      const globalPrefsToSave = {
+        condition: isSealed ? (prefs?.condition || 'NM') : savedCondition,
         location: savedLocation,
         language: savedLanguage
       };
-      await chrome.storage.local.set({ [storageKey]: newPrefs });
+      await chrome.storage.local.set({ [storageKey]: globalPrefsToSave });
       
       const { [cardPrefsKey]: latestCardPrefs = {} } = await chrome.storage.local.get(cardPrefsKey);
       if (latestCardPrefs[cardId]) {
-        latestCardPrefs[cardId] = newPrefs;
+        latestCardPrefs[cardId] = {
+          condition: savedCondition,
+          location: savedLocation,
+          language: savedLanguage
+        };
         await chrome.storage.local.set({ [cardPrefsKey]: latestCardPrefs });
       }
-      console.log("Updated saved preferences from URL state:", newPrefs);
+      console.log("Updated saved preferences from URL state:", globalPrefsToSave);
     }
 
     // Verify if sidebar checkboxes/conditions match our user-saved preferences.
     const matchesLocation = (sidebar.location === savedLocation);
     const matchesLanguage = (sidebarLanguage === savedLanguage);
-    const matchesCondition = (sidebar.condition === savedCondition);
+    const matchesCondition = isSealed ? true : (sidebar.condition === savedCondition);
 
     // Verify if the sidebar container is present in the DOM before attempting to reload
     const filterContainer = document.querySelector('aside, .sidebar, #sidebar, #searchFilterForm, .filter-sidebar, #filter-sidebar');
@@ -1527,7 +1692,7 @@ async function runScan(force = false, options = {}) {
           condition: savedCondition,
           location: savedLocation,
           languages: [savedLanguage]
-        });
+        }, isSealed);
         if (isReloading) return; // Wait for the page to reload
       } else {
         console.warn("Auto-sync reload loop prevented. Showing page results with currently active filters.");
@@ -1542,21 +1707,49 @@ async function runScan(force = false, options = {}) {
       selectedCondition: savedCondition,
       selectedLocation: savedLocation,
       selectedLanguage: savedLanguage,
-      availableLanguages: availableLangs
+      availableLanguages: availableLangs,
+      isSealed,
+      productTypeLabel
     });
 
     // Scrape the first row matching active filters
-    const match = scrapePrice(savedCondition, savedLocation, [savedLanguage]);
+    const match = scrapePrice(savedCondition, savedLocation, [savedLanguage], isSealed);
     if (!match) {
       currentMatchedElement = null;
-      updateOverlay('success', {
-        selectedCondition: savedCondition,
-        selectedLocation: savedLocation,
-        selectedLanguage: savedLanguage,
-        availableLanguages: availableLangs,
-        noMatch: true
+      // Still fetch bookmark/collection status & existing history from DB so users can save out-of-stock products
+      chrome.runtime.sendMessage({
+        action: "scanCard",
+        tcg: tcg,
+        cardId: cardId,
+        condition: savedCondition,
+        language: savedLanguage,
+        sellerCountry: savedLocation,
+        currentPrice: null,
+        comment: '',
+        force: false,
+        skipUpload: true,
+        matchedCondition: savedCondition,
+        matchedLanguage: savedLanguage,
+        matchedCountry: savedLocation
+      }, (dbResponse) => {
+        const history = (!chrome.runtime.lastError && dbResponse?.history)
+          ? dbResponse.history.map(parseHistoryItem)
+          : [];
+        updateOverlay('success', {
+          selectedCondition: savedCondition,
+          selectedLocation: savedLocation,
+          selectedLanguage: savedLanguage,
+          availableLanguages: availableLangs,
+          noMatch: true,
+          history,
+          isMarked: dbResponse?.isMarked || false,
+          isInCollection: dbResponse?.isInCollection || false,
+          isAdmin: dbResponse?.isAdmin !== false,
+          isSealed,
+          productTypeLabel
+        });
+        injectAdminActions(dbResponse?.isAdmin !== false, savedCondition, savedLocation, [savedLanguage], { history, isSealed });
       });
-      injectAdminActions(true, savedCondition, savedLocation, [savedLanguage], { history: [] });
       return;
     }
 
@@ -1584,7 +1777,9 @@ async function runScan(force = false, options = {}) {
           selectedLocation: savedLocation,
           selectedLanguage: savedLanguage,
           availableLanguages: availableLangs,
-          errorText: "Verbindung zur Extension fehlgeschlagen."
+          errorText: "Verbindung zur Extension fehlgeschlagen.",
+          isSealed,
+          productTypeLabel
         });
         return;
       }
@@ -1596,7 +1791,9 @@ async function runScan(force = false, options = {}) {
           selectedLocation: savedLocation,
           selectedLanguage: savedLanguage,
           availableLanguages: availableLangs,
-          errorText: `Datenbank-Fehler: ${dbResponse.error}`
+          errorText: `Datenbank-Fehler: ${dbResponse.error}`,
+          isSealed,
+          productTypeLabel
         });
         return;
       }
@@ -1611,7 +1808,7 @@ async function runScan(force = false, options = {}) {
       const displayPrice = useManualLatest ? latestRecord.price : match.price;
       const displayLang = useManualLatest ? (latestRecord.matchedLanguage || match.language) : match.language;
       const displayCountry = useManualLatest ? (latestRecord.matchedCountry || match.sellerCountry) : match.sellerCountry;
-      const displayCond = useManualLatest ? (latestRecord.matchedCondition || match.condition) : match.condition;
+      const displayCond = isSealed ? 'SEALED' : (useManualLatest ? (latestRecord.matchedCondition || match.condition) : match.condition);
       const displayComment = useManualLatest ? latestRecord.comment : match.comment;
 
       if (useManualLatest) {
@@ -1644,7 +1841,9 @@ async function runScan(force = false, options = {}) {
         isMarked: dbResponse.isMarked || false,
         isInCollection: dbResponse.isInCollection || false,
         isAdmin: dbResponse.isAdmin !== false,
-        isManualOverride: useManualLatest
+        isManualOverride: useManualLatest,
+        isSealed,
+        productTypeLabel
       });
 
       if (dbResponse.isMarked || dbResponse.isInCollection) {
@@ -1662,7 +1861,8 @@ async function runScan(force = false, options = {}) {
 
       injectAdminActions(dbResponse.isAdmin !== false, savedCondition, savedLocation, [savedLanguage], {
         history: history,
-        activeManualLatest: useManualLatest ? latestRecord : null
+        activeManualLatest: useManualLatest ? latestRecord : null,
+        isSealed
       });
     });
   });
@@ -1781,6 +1981,7 @@ function openOverridePopover(anchorBtn, offerData, filterContext, historyList = 
   const langFlag = getFlagHtml('language', rowLanguage);
   const countryFlag = getFlagHtml('seller', rowCountry);
   const condCode = rowCondition || targetCondition || 'NM';
+  const condDisplayLabel = condCode === 'SEALED' ? 'OVP' : condCode;
 
   const commentPreviewHtml = comment
     ? `<div class="cm-override-offer-comment">"${escapeHtml(comment)}"</div>`
@@ -1856,7 +2057,7 @@ function openOverridePopover(anchorBtn, offerData, filterContext, historyList = 
         <div class="cm-override-offer-badges">
           <span>${countryFlag} ${escapeHtml(rowCountry)}</span>
           <span>${langFlag} ${escapeHtml(rowLanguage)}</span>
-          <span class="cm-tile-meta-cond cm-tracker-badge cm-cond-${escapeHtml(condCode)}">${escapeHtml(condCode)}</span>
+          <span class="cm-tile-meta-cond cm-tracker-badge cm-cond-${escapeHtml(condCode)}">${escapeHtml(condDisplayLabel)}</span>
         </div>
       </div>
       ${commentPreviewHtml}
@@ -1973,7 +2174,7 @@ function injectAdminActions(isAdmin, targetCondition, targetLocation, targetLang
     return;
   }
 
-  const { history = [], activeManualLatest = null } = context;
+  const { history = [], activeManualLatest = null, isSealed = false } = context;
   const targetLanguage = (targetLanguages && targetLanguages[0]) || 'ALL';
   const rows = document.querySelectorAll('.article-row, [id^="articleRow"]');
   let injectedCount = 0;
@@ -1996,7 +2197,7 @@ function injectAdminActions(isAdmin, targetCondition, targetLocation, targetLang
                             row.querySelector('.col-sellerProductInfo div.row > div:nth-child(2)') ||
                             row.querySelector('td:nth-child(2)');
 
-    const rowCondition = extractRowCondition(row, productInfoCell) || targetCondition || 'NM';
+    const rowCondition = isSealed ? 'SEALED' : (extractRowCondition(row, productInfoCell) || targetCondition || 'NM');
     const rowLanguage = extractLanguage(productInfoCell) || (targetLanguage !== 'ALL' ? targetLanguage : 'EN');
     const comment = extractCommentFromRow(row, productInfoCell);
 
@@ -2351,77 +2552,79 @@ async function clipImageAction(img) {
   });
 }
 
-// Hover Event Listeners
+// Hover Event Listeners (active only on product detail pages)
 let hoverTimeout = null;
 
-document.addEventListener('mouseover', (e) => {
-  const mainImg = findMainCardImageOnPage();
-  if (mainImg) {
-    const isHoveringMainArea = e.target === mainImg || 
-                               mainImg.contains(e.target) || 
-                               e.target.contains(mainImg) ||
-                               e.target.closest('.image-container, .prod-img, .carousel, .lightbox, .gallery, .image-wrapper, [class*="col-"]') === mainImg.closest('.image-container, .prod-img, .carousel, .lightbox, .gallery, .image-wrapper, [class*="col-"]');
-                               
-    if (isHoveringMainArea) {
+if (isProductDetailPage()) {
+  document.addEventListener('mouseover', (e) => {
+    const mainImg = findMainCardImageOnPage();
+    if (mainImg) {
+      const isHoveringMainArea = e.target === mainImg || 
+                                 mainImg.contains(e.target) || 
+                                 e.target.contains(mainImg) ||
+                                 e.target.closest('.image-container, .prod-img, .carousel, .lightbox, .gallery, .image-wrapper, [class*="col-"]') === mainImg.closest('.image-container, .prod-img, .carousel, .lightbox, .gallery, .image-wrapper, [class*="col-"]');
+                                 
+      if (isHoveringMainArea) {
+        clearTimeout(hoverTimeout);
+        showClipperButton(mainImg);
+        return;
+      }
+    }
+
+    const img = findImageInContext(e.target);
+    if (img && isValidCardImage(img)) {
       clearTimeout(hoverTimeout);
-      showClipperButton(mainImg);
+      showClipperButton(img);
+    }
+  });
+
+  document.addEventListener('mouseout', (e) => {
+    const related = e.relatedTarget;
+    if (clipperButton && (related === clipperButton || clipperButton.contains(related))) {
       return;
     }
-  }
-
-  const img = findImageInContext(e.target);
-  if (img && isValidCardImage(img)) {
-    clearTimeout(hoverTimeout);
-    showClipperButton(img);
-  }
-});
-
-document.addEventListener('mouseout', (e) => {
-  const related = e.relatedTarget;
-  if (clipperButton && (related === clipperButton || clipperButton.contains(related))) {
-    return;
-  }
-  
-  const mainImg = findMainCardImageOnPage();
-  if (mainImg && activeHoverImage === mainImg) {
-    const hoveredElements = document.querySelectorAll(':hover');
-    const isStillHoveringMain = Array.from(hoveredElements).some(el => {
-      return el === clipperButton || 
-             el === mainImg || 
-             mainImg.contains(el) || 
-             el.contains(mainImg) ||
-             el.closest('.image-container, .prod-img, .carousel, .lightbox, .gallery, .image-wrapper, [class*="col-"]') === mainImg.closest('.image-container, .prod-img, .carousel, .lightbox, .gallery, .image-wrapper, [class*="col-"]');
-    });
     
-    if (isStillHoveringMain) {
-      return;
-    }
-  }
-
-  const img = findImageInContext(e.target);
-  if (img && img === activeHoverImage) {
-    clearTimeout(hoverTimeout);
-    hoverTimeout = setTimeout(() => {
+    const mainImg = findMainCardImageOnPage();
+    if (mainImg && activeHoverImage === mainImg) {
       const hoveredElements = document.querySelectorAll(':hover');
-      const isStillHovering = Array.from(hoveredElements).some(el => {
-        const hoveredImg = findImageInContext(el);
-        return el === clipperButton || (hoveredImg && hoveredImg === activeHoverImage);
+      const isStillHoveringMain = Array.from(hoveredElements).some(el => {
+        return el === clipperButton || 
+               el === mainImg || 
+               mainImg.contains(el) || 
+               el.contains(mainImg) ||
+               el.closest('.image-container, .prod-img, .carousel, .lightbox, .gallery, .image-wrapper, [class*="col-"]') === mainImg.closest('.image-container, .prod-img, .carousel, .lightbox, .gallery, .image-wrapper, [class*="col-"]');
       });
       
-      if (!isStillHovering) {
-        hideClipperButton();
+      if (isStillHoveringMain) {
+        return;
       }
-    }, 200);
-  }
-});
+    }
 
-// Start
-runScan();
-setupObserver();
+    const img = findImageInContext(e.target);
+    if (img && img === activeHoverImage) {
+      clearTimeout(hoverTimeout);
+      hoverTimeout = setTimeout(() => {
+        const hoveredElements = document.querySelectorAll(':hover');
+        const isStillHovering = Array.from(hoveredElements).some(el => {
+          const hoveredImg = findImageInContext(el);
+          return el === clipperButton || (hoveredImg && hoveredImg === activeHoverImage);
+        });
+        
+        if (!isStillHovering) {
+          hideClipperButton();
+        }
+      }, 200);
+    }
+  });
 
-// Reposition clipper button dynamically on scroll
-window.addEventListener('scroll', () => {
-  if (activeHoverImage && clipperButton && clipperButton.style.opacity === '1') {
-    repositionClipperButton(activeHoverImage);
-  }
-}, { passive: true });
+  // Start
+  runScan();
+  setupObserver();
+
+  // Reposition clipper button dynamically on scroll
+  window.addEventListener('scroll', () => {
+    if (activeHoverImage && clipperButton && clipperButton.style.opacity === '1') {
+      repositionClipperButton(activeHoverImage);
+    }
+  }, { passive: true });
+}

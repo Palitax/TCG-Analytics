@@ -417,8 +417,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           const currentComment = (comment || '').trim();
           const timeSinceLastScan = Date.now() - new Date(latestRecordBeforeScan.scanned_at).getTime();
           
-          const isPriceChanged = Math.abs(lastPrice - currentPrice) > 0.005;
-          const isCommentChanged = (parsedLastComment || '') !== (currentComment || '');
+          const hasValidCurrentPrice = currentPrice !== null && currentPrice !== undefined && !isNaN(parseFloat(currentPrice));
+          const isPriceChanged = hasValidCurrentPrice && Math.abs(lastPrice - currentPrice) > 0.005;
+          const isCommentChanged = hasValidCurrentPrice && (parsedLastComment || '') !== (currentComment || '');
 
           const activeLock = manualLocks[lockKey];
           const hasValidStorageLock = Boolean(activeLock && activeLock.lockedUntil > Date.now());
@@ -670,9 +671,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           }
         }
 
+        const isSealedPath = Boolean(cardId && /\/Products\/(?!Singles(?:\/|$))/i.test(cardId));
         const effLang = matchedLanguage || (language && language !== "ALL" ? language : fallbackLang) || "EN";
         const effCountry = matchedCountry || (sellerCountry && sellerCountry !== "ALL" ? sellerCountry : fallbackCountry) || "DE";
-        const effCond = matchedCondition || condition || fallbackCond || "NM";
+        const effCond = isSealedPath ? "SEALED" : (matchedCondition || condition || fallbackCond || "NM");
 
         let metadataPrefix = `[${effLang}|${effCountry}|${effCond}|${existingImg}|OVR]`;
         if (existingCodeTag) {
@@ -983,13 +985,18 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
               try {
                 const urlObj = new URL(urlStr);
                 const cardId = urlObj.pathname;
+                const isSealedUrl = /\/Products\/(?!Singles(?:\/|$))/i.test(cardId);
                 
                 const filters = cardPrefs[cardId] || globalPrefs || {};
                 const params = new URLSearchParams(urlObj.search);
                 
-                const condition = filters.condition || 'NM';
-                if (CONDITION_URL_MAP[condition]) {
-                  params.set('minCondition', CONDITION_URL_MAP[condition]);
+                if (!isSealedUrl) {
+                  const condition = filters.condition || 'NM';
+                  if (CONDITION_URL_MAP[condition]) {
+                    params.set('minCondition', CONDITION_URL_MAP[condition]);
+                  }
+                } else {
+                  params.delete('minCondition');
                 }
                 
                 const language = filters.language || 'ALL';

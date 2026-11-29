@@ -149,13 +149,34 @@ const JAPANESE_SET_PATTERN = /\b(sv\d+[a-z]?|s\d+[a-z]?|sm\d+[a-z]?|xy\d+[a-z]?|
  */
 export function getTCGPlayerSearchUrl(cardMeta, item = null) {
   const tcg = (item?.tcg || cardMeta?.tcg || 'Pokemon').toLowerCase();
-  const nameEn = (cardMeta?.nameEn || item?.nameEn || cardMeta?.nameDe || item?.detectedName || item?.rawName || '').trim();
+  const nameEn = (cardMeta?.nameEn || item?.nameEn || cardMeta?.nameDe || cardMeta?.name || item?.detectedName || item?.rawName || '').trim();
   const cardCode = (cardMeta?.cardCode || item?.detectedCode || item?.rawCode || '').trim();
   const rawSet = (cardMeta?.setNameDe || item?.setNameDe || item?.rawSet || '').trim();
 
   // If productId is already resolved directly
   if (item?.tcgplayerProductId) {
     return `https://www.tcgplayer.com/product/${item.tcgplayerProductId}`;
+  }
+
+  // 0. Sealed products (Displays, UPCs, ETBs, Promo Boxes, Tins, etc.)
+  if (cardMeta?.isSealed) {
+    const sealedQuery = nameEn || rawSet || 'Sealed';
+    const lineSlugMap = {
+      'onepiece': 'one-piece-card-game',
+      'one piece': 'one-piece-card-game',
+      'pokemon': 'pokemon',
+      'yugioh': 'yugioh',
+      'yu-gi-oh': 'yugioh',
+      'magic': 'magic',
+      'mtg': 'magic',
+      'lorcana': 'disney-lorcana',
+      'dragonball': 'dragon-ball-super-fusion-world',
+      'dragon ball': 'dragon-ball-super-fusion-world',
+      'digimon': 'digimon-card-game',
+      'starwarsunlimited': 'star-wars-unlimited'
+    };
+    const lineSlug = lineSlugMap[tcg] || 'all';
+    return `https://www.tcgplayer.com/search/${lineSlug}/product?q=${encodeURIComponent(sealedQuery)}`;
   }
 
   // 1. One Piece
@@ -210,7 +231,7 @@ export async function fetchTCGPlayerPrice(cardMeta, item = null) {
   const rawSet = (cardMeta?.setNameDe || item?.setNameDe || item?.rawSet || '').trim();
   const tcg = (item?.tcg || 'Pokemon').toLowerCase();
 
-  if (tcg !== 'pokemon') {
+  if (cardMeta?.isSealed || tcg !== 'pokemon') {
     return {
       priceUsd: null,
       marketPrice: null,

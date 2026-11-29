@@ -24,7 +24,7 @@
   "content_scripts": [
     {
       "matches": [
-        "https://*.cardmarket.com/*/Products/Singles/*"
+        "https://*.cardmarket.com/*/Products/*"
       ],
       "js": [
         "scripts/content.js"

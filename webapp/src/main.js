@@ -5,7 +5,7 @@ import { BulkScanner } from './bulk-scanner.js';
 import { SetBuilder, calculateMaxPossibleSets, getCardIdentityKey } from './set-builder.js';
 import { StreamOverlay } from './stream-overlay.js';
 import { extractCardCode, parseCardCodeComponents } from './csv-parser.js';
-import { formatCardMeta, translateCardName, translateSetName } from './tcg-translations.js';
+import { formatCardMeta, translateCardName, translateSetName, classifyProductFromId } from './tcg-translations.js';
 import { fetchTCGPlayerPrice, getTCGPlayerSearchUrl } from './tcgplayer-service.js';
 import { saveManualPrice, removeManualPrice, fetchRemoteManualPricesIndex } from './manual-prices.js';
 Chart.register(...registerables);
@@ -64,6 +64,8 @@ let collectionCards = []; // Cards in collection
 let activeCardDetails = null; // Active card details object
 let gridCards = []; // Active search/analytics grid cards
 let activeTcgFilter = 'all'; // TCG filter for tabs ('all', 'OnePiece', 'Pokemon', 'Riftbound', 'DragonBall')
+let activeProductTypeFilter = 'all'; // Product type filter ('all', 'singles', 'sealed', 'display', 'upc-promo', 'etb', 'tin-blister', 'booster-deck')
+let analyticsProductTypeFilter = 'all'; // Product type filter for Analytics tab
 let collectionValueHistory = []; // Historical values of collection market value
 let isBackgroundFetching = false; // Flag to indicate active database load operation
 let lastDataFetchTime = 0; // Timestamp of last successful background fetch
@@ -421,16 +423,42 @@ function cleanCardName(cardId, tcg = 'Pokemon') {
   return meta.nameDe || cardId;
 }
 
-// Split card name into Character Name, Card Number, Set, and Variant
+// Split card name into Character Name, Card Number, Set, Variant, and Sealed product metadata
 function splitCardTitle(cardId, tcg = 'Pokemon') {
   const meta = formatCardMeta(cardId, '', '', '', tcg);
   return {
     name: meta.nameDe || 'Karte',
+    nameDe: meta.nameDe || 'Karte',
+    nameEn: meta.nameEn || meta.nameDe || 'Karte',
     number: meta.cardCode || '',
     setName: meta.setNameDe || '',
     variant: meta.variant || null,
-    variantLabel: meta.variantLabel || ''
+    variantLabel: meta.variantLabel || '',
+    isSealed: Boolean(meta.isSealed),
+    productType: meta.productType || 'single',
+    productTypeLabel: meta.productTypeLabel || 'Einzelkarte',
+    productGroup: meta.productGroup || 'singles'
   };
+}
+
+function matchesProductTypeFilter(cardId, filterValue) {
+  if (!filterValue || filterValue === 'all') return true;
+  const info = classifyProductFromId(cardId);
+  if (filterValue === 'singles') return !info.isSealed;
+  if (filterValue === 'sealed') return info.isSealed;
+  return info.isSealed && info.productGroup === filterValue;
+}
+
+function renderSealedTypeBadgeHtml(titleInfo) {
+  if (!titleInfo?.isSealed) return '';
+  return `<span class="sealed-type-badge" title="Sealed Produkt (${titleInfo.productTypeLabel})">
+    <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/>
+      <path d="m3.3 7 8.7 5 8.7-5"/>
+      <path d="M12 22V12"/>
+    </svg>
+    <span>${titleInfo.productTypeLabel}</span>
+  </span>`;
 }
 
 // Helper to detect if an image URL is a placeholder or missing
@@ -482,10 +510,12 @@ function getSortedWatchlistCards() {
     const qWords = q.replace(/[-_]/g, ' ').split(/\s+/).filter(Boolean);
     sortedCards = sortedCards.filter(c => {
       const cardIdStr = (c.card_id || '').toLowerCase().replace(/[-_]/g, ' ');
-      const cleanNameStr = cleanCardName(c.card_id).toLowerCase().replace(/[-_]/g, ' ');
+      const cleanNameStr = cleanCardName(c.card_id, c.tcg).toLowerCase().replace(/[-_]/g, ' ');
       const tcgStr = (c.tcg || '').toLowerCase();
+      const prodInfo = classifyProductFromId(c.card_id);
+      const prodStr = prodInfo.isSealed ? `sealed ${prodInfo.productTypeLabel.toLowerCase()} ${prodInfo.productType}` : 'einzelkarte single';
 
-      return qWords.every(w => cardIdStr.includes(w) || cleanNameStr.includes(w) || tcgStr.includes(w));
+      return qWords.every(w => cardIdStr.includes(w) || cleanNameStr.includes(w) || tcgStr.includes(w) || prodStr.includes(w));
     });
   }
 
@@ -497,6 +527,10 @@ function getSortedWatchlistCards() {
       if (filterTcg === 'dragonball') return tcgStr === 'dragonball' || tcgStr === 'dragon ball' || tcgStr === 'dragonballsuper' || tcgStr === 'dragon ball super';
       return tcgStr === filterTcg;
     });
+  }
+
+  if (activeProductTypeFilter !== 'all') {
+    sortedCards = sortedCards.filter(c => matchesProductTypeFilter(c.card_id, activeProductTypeFilter));
   }
 
   if (activeSortOption === 'no-image') {
@@ -549,10 +583,12 @@ function getSortedCollectionCards() {
     const qWords = q.replace(/[-_]/g, ' ').split(/\s+/).filter(Boolean);
     sortedCards = sortedCards.filter(c => {
       const cardIdStr = (c.card_id || '').toLowerCase().replace(/[-_]/g, ' ');
-      const cleanNameStr = cleanCardName(c.card_id).toLowerCase().replace(/[-_]/g, ' ');
+      const cleanNameStr = cleanCardName(c.card_id, c.tcg).toLowerCase().replace(/[-_]/g, ' ');
       const tcgStr = (c.tcg || '').toLowerCase();
+      const prodInfo = classifyProductFromId(c.card_id);
+      const prodStr = prodInfo.isSealed ? `sealed ${prodInfo.productTypeLabel.toLowerCase()} ${prodInfo.productType}` : 'einzelkarte single';
 
-      return qWords.every(w => cardIdStr.includes(w) || cleanNameStr.includes(w) || tcgStr.includes(w));
+      return qWords.every(w => cardIdStr.includes(w) || cleanNameStr.includes(w) || tcgStr.includes(w) || prodStr.includes(w));
     });
   }
 
@@ -564,6 +600,10 @@ function getSortedCollectionCards() {
       if (filterTcg === 'dragonball') return tcgStr === 'dragonball' || tcgStr === 'dragon ball' || tcgStr === 'dragonballsuper' || tcgStr === 'dragon ball super';
       return tcgStr === filterTcg;
     });
+  }
+
+  if (activeProductTypeFilter !== 'all') {
+    sortedCards = sortedCards.filter(c => matchesProductTypeFilter(c.card_id, activeProductTypeFilter));
   }
 
   for (const card of sortedCards) {
@@ -2190,15 +2230,26 @@ function renderWatchlistTab(container) {
           <svg class="empty-state-icon" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" d="M11.48 3.499c.151-.377.728-.377.879 0l2.09 5.011 5.4 1.018a.5.5 0 01.29.839l-3.834 3.738 1.05 5.378a.5.5 0 01-.707.567L12 17.766l-4.664 2.483a.5.5 0 01-.707-.567l1.05-5.378-3.834-3.738a.5.5 0 01.29-.839l5.4-1.018 2.09-5.011z" />
           </svg>
-          <p>Deine Watchlist ist leer. Scanne eine Karte mit dem Addon und markiere sie mit dem Stern.</p>
+          <p>Deine Watchlist ist leer. Scanne eine Karte, ein Display oder eine Promo Box auf Cardmarket oder füge ein Sealed-Produkt direkt hinzu.</p>
+          <button type="button" id="btn-empty-add-sealed-watchlist" class="btn btn-secondary btn-sm btn-add-sealed">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 5v14M5 12h14"/>
+            </svg>
+            Sealed hinzufügen
+          </button>
         </div>
       `;
+      const btnEmptyAdd = dashboard.querySelector('#btn-empty-add-sealed-watchlist');
+      if (btnEmptyAdd) {
+        btnEmptyAdd.addEventListener('click', () => openAddSealedProductModal('watchlist', container));
+      }
     }
     return;
   }
 
   // Filter & sort cards using active filters and sort choice
   const sortedCards = getSortedWatchlistCards();
+  const hasActiveFilter = Boolean(activeSearchQuery || activeTcgFilter !== 'all' || activeProductTypeFilter !== 'all');
 
   // Watchlist Header & Sync All Actions & Sorting Controls
   const headerSection = document.createElement('div');
@@ -2206,16 +2257,26 @@ function renderWatchlistTab(container) {
   headerSection.style.cssText = 'display: flex; flex-direction: column; gap: 12px; margin-bottom: 16px; width: 100%; padding: 0 4px;';
   headerSection.innerHTML = `
     <div style="display: flex; justify-content: space-between; align-items: center; width: 100%; gap: 12px; flex-wrap: wrap;">
-      <span style="font-size: 0.9rem; font-weight: 600; color: var(--text-secondary);">Watchlist (${sortedCards.length}${activeSearchQuery ? ` von ${markedCards.length}` : ''})</span>
-      <div id="watchlist-sync-actions-container" style="display: flex; flex-direction: column; align-items: flex-end; gap: 4px;"></div>
+      <span style="font-size: 0.9rem; font-weight: 600; color: var(--text-secondary);">Watchlist (${sortedCards.length}${hasActiveFilter ? ` von ${markedCards.length}` : ''})</span>
+      <div style="display: flex; align-items: flex-start; gap: 8px; flex-wrap: wrap; justify-content: flex-end;">
+        <button type="button" id="btn-add-sealed-watchlist" class="btn btn-secondary btn-sm btn-add-sealed" title="Display, UPC, ETB oder Promo Box hinzufügen">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/>
+            <path d="m3.3 7 8.7 5 8.7-5"/>
+            <path d="M12 22V12"/>
+          </svg>
+          + Sealed
+        </button>
+        <div id="watchlist-sync-actions-container" style="display: flex; flex-direction: column; align-items: flex-end; gap: 4px;"></div>
+      </div>
     </div>
     
-    <div class="watchlist-filter-row" style="display: flex; justify-content: flex-start; align-items: center; gap: 12px; width: 100%; flex-wrap: wrap;">
+    <div class="watchlist-filter-row" style="display: flex; justify-content: flex-start; align-items: center; gap: 10px; width: 100%; flex-wrap: wrap;">
       <div class="watchlist-sort-container">
         <svg style="width: 14px; height: 14px; color: var(--text-muted);" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
           <path stroke-linecap="round" stroke-linejoin="round" d="M3 4h13M3 8h9m-9 4h6m4 0l4-4m0 0l4 4m-4-4v12" />
         </svg>
-        <select id="select-watchlist-sort" class="watchlist-sort-select">
+        <select id="select-watchlist-sort" class="watchlist-sort-select" aria-label="Sortierung">
           <option value="custom" ${activeSortOption === 'custom' ? 'selected' : ''}>Eigene Reihenfolge</option>
           <option value="no-image" ${activeSortOption === 'no-image' ? 'selected' : ''}>Ohne Bild zuerst</option>
           <option value="date-desc" ${activeSortOption === 'date-desc' ? 'selected' : ''}>Zuletzt hinzugefügt</option>
@@ -2231,7 +2292,7 @@ function renderWatchlistTab(container) {
           <circle cx="12" cy="12" r="10" />
           <path d="M12 8v8M8 12h8" />
         </svg>
-        <select id="select-watchlist-tcg" class="watchlist-sort-select">
+        <select id="select-watchlist-tcg" class="watchlist-sort-select" aria-label="TCG Filter">
           <option value="all" ${activeTcgFilter === 'all' ? 'selected' : ''}>Alle TCGs</option>
           <option value="OnePiece" ${activeTcgFilter === 'OnePiece' ? 'selected' : ''}>One Piece</option>
           <option value="Pokemon" ${activeTcgFilter === 'Pokemon' ? 'selected' : ''}>Pokémon</option>
@@ -2239,43 +2300,36 @@ function renderWatchlistTab(container) {
           <option value="DragonBall" ${activeTcgFilter === 'DragonBall' ? 'selected' : ''}>Dragon Ball</option>
         </select>
       </div>
+
+      <div class="watchlist-sort-container">
+        <svg style="width: 14px; height: 14px; color: var(--text-muted);" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+          <path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/>
+          <path d="m3.3 7 8.7 5 8.7-5"/>
+          <path d="M12 22V12"/>
+        </svg>
+        <select id="select-watchlist-type" class="watchlist-sort-select" aria-label="Produkttyp Filter">
+          <option value="all" ${activeProductTypeFilter === 'all' ? 'selected' : ''}>Alle Typen</option>
+          <option value="singles" ${activeProductTypeFilter === 'singles' ? 'selected' : ''}>Einzelkarten</option>
+          <option value="sealed" ${activeProductTypeFilter === 'sealed' ? 'selected' : ''}>Alle Sealed</option>
+          <option value="display" ${activeProductTypeFilter === 'display' ? 'selected' : ''}>Displays & Cases</option>
+          <option value="upc-promo" ${activeProductTypeFilter === 'upc-promo' ? 'selected' : ''}>UPCs & Promo Boxen</option>
+          <option value="etb" ${activeProductTypeFilter === 'etb' ? 'selected' : ''}>ETBs</option>
+          <option value="tin-blister" ${activeProductTypeFilter === 'tin-blister' ? 'selected' : ''}>Tins & Blister</option>
+          <option value="booster-deck" ${activeProductTypeFilter === 'booster-deck' ? 'selected' : ''}>Booster & Decks</option>
+        </select>
+      </div>
     </div>
   `;
   dashboard.appendChild(headerSection);
 
-  if (sortedCards.length === 0) {
-    const emptySearchEl = document.createElement('div');
-    emptySearchEl.className = 'empty-state glass-panel';
-    emptySearchEl.style.cssText = 'padding: 32px 16px; margin-top: 12px; text-align: center;';
-    emptySearchEl.innerHTML = `
-      <svg class="empty-state-icon" style="width: 32px; height: 32px; margin: 0 auto;" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-        <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
-      </svg>
-      <p style="font-size: 0.85rem; margin-top: 8px;">Keine markierten Karten für "${activeSearchQuery}" auf deiner Watchlist gefunden.</p>
-      <button id="btn-reset-watchlist-search" style="margin-top: 12px; background: rgba(255,255,255,0.08); border: 1px solid var(--border-glass); color: #fff; padding: 6px 14px; border-radius: 6px; font-size: 0.8rem; cursor: pointer;">Suche zurücksetzen</button>
-    `;
-    dashboard.appendChild(emptySearchEl);
-    emptySearchEl.querySelector('#btn-reset-watchlist-search').addEventListener('click', () => {
-      activeSearchQuery = '';
-      const inpSearch = document.querySelector('#inp-search');
-      if (inpSearch) inpSearch.value = '';
-      container.innerHTML = '';
-      renderWatchlistTab(container);
-    });
-    return;
+  const btnAddSealedWatchlist = headerSection.querySelector('#btn-add-sealed-watchlist');
+  if (btnAddSealedWatchlist) {
+    btnAddSealedWatchlist.addEventListener('click', () => openAddSealedProductModal('watchlist', container));
   }
-
-  const watchlistSyncContainer = headerSection.querySelector('#watchlist-sync-actions-container');
-  initBatchSyncContainer(
-    watchlistSyncContainer,
-    sortedCards.length,
-    () => sortedCards.map(c => `https://www.cardmarket.com${c.card_id.startsWith('/') ? c.card_id : '/' + c.card_id}`),
-    () => watchlistSyncOffset,
-    (val) => { watchlistSyncOffset = val; }
-  );
 
   const selectSort = headerSection.querySelector('#select-watchlist-sort');
   const selectTcg = headerSection.querySelector('#select-watchlist-tcg');
+  const selectType = headerSection.querySelector('#select-watchlist-type');
 
   selectSort.addEventListener('change', () => {
     activeSortOption = selectSort.value;
@@ -2293,6 +2347,47 @@ function renderWatchlistTab(container) {
     container.innerHTML = '';
     renderWatchlistTab(container);
   });
+
+  selectType.addEventListener('change', () => {
+    activeProductTypeFilter = selectType.value;
+    watchlistSyncOffset = 0;
+    container.innerHTML = '';
+    renderWatchlistTab(container);
+  });
+
+  if (sortedCards.length === 0) {
+    const emptySearchEl = document.createElement('div');
+    emptySearchEl.className = 'empty-state glass-panel';
+    emptySearchEl.style.cssText = 'padding: 32px 16px; margin-top: 12px; text-align: center;';
+    emptySearchEl.innerHTML = `
+      <svg class="empty-state-icon" style="width: 32px; height: 32px; margin: 0 auto;" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+        <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+      </svg>
+      <p style="font-size: 0.85rem; margin-top: 8px;">Keine passenden Einträge auf deiner Watchlist gefunden.</p>
+      <button type="button" id="btn-reset-watchlist-search" style="margin-top: 12px; background: rgba(255,255,255,0.08); border: 1px solid var(--border-glass); color: #fff; padding: 6px 14px; border-radius: 6px; font-size: 0.8rem; cursor: pointer;">Filter zurücksetzen</button>
+    `;
+    dashboard.appendChild(emptySearchEl);
+    emptySearchEl.querySelector('#btn-reset-watchlist-search').addEventListener('click', () => {
+      activeSearchQuery = '';
+      activeTcgFilter = 'all';
+      activeProductTypeFilter = 'all';
+      const inpSearch = document.querySelector('#inp-search');
+      if (inpSearch) inpSearch.value = '';
+      container.innerHTML = '';
+      renderWatchlistTab(container);
+    });
+    return;
+  }
+
+  const syncableWatchlistCards = sortedCards.filter(c => c.card_id && !c.card_id.startsWith('/Manual/'));
+  const watchlistSyncContainer = headerSection.querySelector('#watchlist-sync-actions-container');
+  initBatchSyncContainer(
+    watchlistSyncContainer,
+    syncableWatchlistCards.length,
+    () => syncableWatchlistCards.map(c => `https://www.cardmarket.com${c.card_id.startsWith('/') ? c.card_id : '/' + c.card_id}`),
+    () => watchlistSyncOffset,
+    (val) => { watchlistSyncOffset = val; }
+  );
 
   const list = document.createElement('div');
   list.className = 'watchlist-list';
@@ -2394,7 +2489,7 @@ function renderWatchlistTab(container) {
       }
     }
 
-    const titleInfo = splitCardTitle(card.card_id);
+    const titleInfo = splitCardTitle(card.card_id, card.tcg);
 
     wrapper.innerHTML = `
       <div class="watchlist-item-swipe-bg">
@@ -2405,12 +2500,15 @@ function renderWatchlistTab(container) {
       </div>
       <div class="watchlist-item glass-panel" data-card-id="${card.id}" data-card-uuid="${card.card_id}">
         <div class="watchlist-item-img-container">
-          <img class="watchlist-item-img" src="${getProxiedImageUrl(card.image_url)}" loading="lazy" decoding="async" fetchpriority="low" referrerpolicy="no-referrer" onerror="handleCardImageError(this)">
+          <img class="watchlist-item-img ${titleInfo.isSealed ? 'is-sealed' : ''}" src="${getProxiedImageUrl(card.image_url)}" loading="lazy" decoding="async" fetchpriority="low" referrerpolicy="no-referrer" onerror="handleCardImageError(this)">
           ${desktopCollectBtnHtml}
           ${desktopDeleteBtnHtml}
         </div>
         <div class="watchlist-item-info">
-          <span class="watchlist-item-tcg">${card.tcg}</span>
+          <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+            <span class="watchlist-item-tcg">${card.tcg}</span>
+            ${renderSealedTypeBadgeHtml(titleInfo)}
+          </div>
           <span class="watchlist-item-name">${titleInfo.name}</span>
           <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 2px;">
             ${titleInfo.setName ? `<span style="font-size: 0.72rem; color: #a1a1aa;">📁 ${titleInfo.setName}</span>` : ''}
@@ -2891,15 +2989,26 @@ function renderCollectionTab(container) {
             <rect x="3" y="3" width="12" height="12" rx="2" />
             <path d="M9 15v2a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2v-8a2 2 0 0 0-2-2h-2" />
           </svg>
-          <p>Deine Collection ist leer. Scanne eine Karte mit der Erweiterung und füge sie mit dem Collection-Symbol zu deiner Sammlung hinzu.</p>
+          <p>Deine Collection ist leer. Scanne Karten, Displays oder Promo Boxen auf Cardmarket oder füge ein Sealed-Produkt direkt hinzu.</p>
+          <button type="button" id="btn-empty-add-sealed-collection" class="btn btn-secondary btn-sm btn-add-sealed">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 5v14M5 12h14"/>
+            </svg>
+            Sealed hinzufügen
+          </button>
         </div>
       `;
+      const btnEmptyAdd = dashboard.querySelector('#btn-empty-add-sealed-collection');
+      if (btnEmptyAdd) {
+        btnEmptyAdd.addEventListener('click', () => openAddSealedProductModal('collection', container));
+      }
     }
     return;
   }
 
   // Filter & sort collection cards using active filters and sort choice
   const sortedCards = getSortedCollectionCards();
+  const hasActiveFilter = Boolean(activeSearchQuery || activeTcgFilter !== 'all' || activeProductTypeFilter !== 'all');
 
   // Calculate total collection value
   const totalValue = sortedCards.reduce((sum, card) => sum + (card.latest_price || 0), 0);
@@ -2910,6 +3019,18 @@ function renderCollectionTab(container) {
   const totalProfit = totalValue - totalCost;
   const totalProfitPercent = totalCost > 0 ? (totalProfit / totalCost) * 100 : 0;
 
+  const valueCardLabel = activeProductTypeFilter === 'sealed'
+    ? 'Wert Sealed'
+    : activeProductTypeFilter === 'singles'
+      ? 'Wert Einzelkarten'
+      : activeProductTypeFilter === 'display'
+        ? 'Wert Displays'
+        : activeProductTypeFilter === 'upc-promo'
+          ? 'Wert UPCs & Boxen'
+          : activeProductTypeFilter === 'etb'
+            ? 'Wert ETBs'
+            : 'Wert Sammlung';
+
   // Display Summary Container (Current Value & Profit/Loss)
   const summaryContainer = document.createElement('div');
   summaryContainer.style.cssText = 'display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 20px;';
@@ -2919,7 +3040,7 @@ function renderCollectionTab(container) {
   
   summaryContainer.innerHTML = `
     <div class="collection-value-card glass-panel" style="padding: 16px; text-align: center; border-radius: 12px;">
-      <span style="font-size: 0.72rem; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px; font-weight: 700;">Wert Sammlung</span>
+      <span style="font-size: 0.72rem; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px; font-weight: 700;">${valueCardLabel}</span>
       <h2 style="font-size: 1.6rem; font-weight: 800; color: #34d399; margin: 4px 0 0 0; text-shadow: 0 0 10px rgba(52, 211, 153, 0.2);">${totalValue.toFixed(2)} €</h2>
     </div>
     <div class="collection-value-card glass-panel" style="padding: 16px; text-align: center; border-radius: 12px; border: 1.5px solid ${totalProfit >= 0 ? '#10b981' : '#f43f5e'};">
@@ -2945,16 +3066,26 @@ function renderCollectionTab(container) {
   headerSection.style.cssText = 'display: flex; flex-direction: column; gap: 12px; margin-bottom: 16px; width: 100%; padding: 0 4px;';
   headerSection.innerHTML = `
     <div style="display: flex; justify-content: space-between; align-items: center; width: 100%; gap: 12px; flex-wrap: wrap;">
-      <span style="font-size: 0.9rem; font-weight: 600; color: var(--text-secondary);">Sammlung (${sortedCards.length}${activeSearchQuery || activeTcgFilter !== 'all' ? ` von ${collectionCards.length}` : ''})</span>
-      <div id="collection-sync-actions-container" style="display: flex; flex-direction: column; align-items: flex-end; gap: 4px;"></div>
+      <span style="font-size: 0.9rem; font-weight: 600; color: var(--text-secondary);">Sammlung (${sortedCards.length}${hasActiveFilter ? ` von ${collectionCards.length}` : ''})</span>
+      <div style="display: flex; align-items: flex-start; gap: 8px; flex-wrap: wrap; justify-content: flex-end;">
+        <button type="button" id="btn-add-sealed-collection" class="btn btn-secondary btn-sm btn-add-sealed" title="Display, UPC, ETB oder Promo Box hinzufügen">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/>
+            <path d="m3.3 7 8.7 5 8.7-5"/>
+            <path d="M12 22V12"/>
+          </svg>
+          + Sealed
+        </button>
+        <div id="collection-sync-actions-container" style="display: flex; flex-direction: column; align-items: flex-end; gap: 4px;"></div>
+      </div>
     </div>
     
-    <div class="watchlist-filter-row" style="display: flex; justify-content: flex-start; align-items: center; gap: 12px; width: 100%; flex-wrap: wrap;">
+    <div class="watchlist-filter-row" style="display: flex; justify-content: flex-start; align-items: center; gap: 10px; width: 100%; flex-wrap: wrap;">
       <div class="watchlist-sort-container">
         <svg style="width: 14px; height: 14px; color: var(--text-muted);" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
           <path stroke-linecap="round" stroke-linejoin="round" d="M3 4h13M3 8h9m-9 4h6m4 0l4-4m0 0l4 4m-4-4v12" />
         </svg>
-        <select id="select-collection-sort" class="watchlist-sort-select">
+        <select id="select-collection-sort" class="watchlist-sort-select" aria-label="Sortierung">
           <option value="custom" ${activeSortOption === 'custom' ? 'selected' : ''}>Eigene Reihenfolge</option>
           <option value="no-image" ${activeSortOption === 'no-image' ? 'selected' : ''}>Ohne Bild zuerst</option>
           <option value="date-desc" ${activeSortOption === 'date-desc' ? 'selected' : ''}>Zuletzt hinzugefügt</option>
@@ -2970,7 +3101,7 @@ function renderCollectionTab(container) {
           <circle cx="12" cy="12" r="10" />
           <path d="M12 8v8M8 12h8" />
         </svg>
-        <select id="select-collection-tcg" class="watchlist-sort-select">
+        <select id="select-collection-tcg" class="watchlist-sort-select" aria-label="TCG Filter">
           <option value="all" ${activeTcgFilter === 'all' ? 'selected' : ''}>Alle TCGs</option>
           <option value="OnePiece" ${activeTcgFilter === 'OnePiece' ? 'selected' : ''}>One Piece</option>
           <option value="Pokemon" ${activeTcgFilter === 'Pokemon' ? 'selected' : ''}>Pokémon</option>
@@ -2978,15 +3109,39 @@ function renderCollectionTab(container) {
           <option value="DragonBall" ${activeTcgFilter === 'DragonBall' ? 'selected' : ''}>Dragon Ball</option>
         </select>
       </div>
+
+      <div class="watchlist-sort-container">
+        <svg style="width: 14px; height: 14px; color: var(--text-muted);" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+          <path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/>
+          <path d="m3.3 7 8.7 5 8.7-5"/>
+          <path d="M12 22V12"/>
+        </svg>
+        <select id="select-collection-type" class="watchlist-sort-select" aria-label="Produkttyp Filter">
+          <option value="all" ${activeProductTypeFilter === 'all' ? 'selected' : ''}>Alle Typen</option>
+          <option value="singles" ${activeProductTypeFilter === 'singles' ? 'selected' : ''}>Einzelkarten</option>
+          <option value="sealed" ${activeProductTypeFilter === 'sealed' ? 'selected' : ''}>Alle Sealed</option>
+          <option value="display" ${activeProductTypeFilter === 'display' ? 'selected' : ''}>Displays & Cases</option>
+          <option value="upc-promo" ${activeProductTypeFilter === 'upc-promo' ? 'selected' : ''}>UPCs & Promo Boxen</option>
+          <option value="etb" ${activeProductTypeFilter === 'etb' ? 'selected' : ''}>ETBs</option>
+          <option value="tin-blister" ${activeProductTypeFilter === 'tin-blister' ? 'selected' : ''}>Tins & Blister</option>
+          <option value="booster-deck" ${activeProductTypeFilter === 'booster-deck' ? 'selected' : ''}>Booster & Decks</option>
+        </select>
+      </div>
     </div>
   `;
   dashboard.appendChild(headerSection);
 
+  const btnAddSealedCollection = headerSection.querySelector('#btn-add-sealed-collection');
+  if (btnAddSealedCollection) {
+    btnAddSealedCollection.addEventListener('click', () => openAddSealedProductModal('collection', container));
+  }
+
+  const syncableCollectionCards = sortedCards.filter(c => c.card_id && !c.card_id.startsWith('/Manual/'));
   const collectionSyncContainer = headerSection.querySelector('#collection-sync-actions-container');
   initBatchSyncContainer(
     collectionSyncContainer,
-    sortedCards.length,
-    () => sortedCards.map(card => {
+    syncableCollectionCards.length,
+    () => syncableCollectionCards.map(card => {
       const cardPath = card.card_id.startsWith('/') ? card.card_id : `/${card.card_id}`;
       return `https://www.cardmarket.com${cardPath}`;
     }),
@@ -2996,6 +3151,7 @@ function renderCollectionTab(container) {
 
   const selectSort = headerSection.querySelector('#select-collection-sort');
   const selectTcg = headerSection.querySelector('#select-collection-tcg');
+  const selectType = headerSection.querySelector('#select-collection-type');
 
   selectSort.addEventListener('change', () => {
     activeSortOption = selectSort.value;
@@ -3014,6 +3170,13 @@ function renderCollectionTab(container) {
     renderCollectionTab(container);
   });
 
+  selectType.addEventListener('change', () => {
+    activeProductTypeFilter = selectType.value;
+    collectionSyncOffset = 0;
+    container.innerHTML = '';
+    renderCollectionTab(container);
+  });
+
   if (sortedCards.length === 0) {
     const emptySearchEl = document.createElement('div');
     emptySearchEl.className = 'empty-state glass-panel';
@@ -3022,13 +3185,14 @@ function renderCollectionTab(container) {
       <svg class="empty-state-icon" style="width: 32px; height: 32px; margin: 0 auto;" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
         <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
       </svg>
-      <p style="font-size: 0.85rem; margin-top: 8px;">Keine passende Karten in deiner Sammlung gefunden.</p>
-      <button id="btn-reset-collection-search" style="margin-top: 12px; background: rgba(255,255,255,0.08); border: 1px solid var(--border-glass); color: #fff; padding: 6px 14px; border-radius: 6px; font-size: 0.8rem; cursor: pointer;">Suche zurücksetzen</button>
+      <p style="font-size: 0.85rem; margin-top: 8px;">Keine passenden Einträge in deiner Sammlung gefunden.</p>
+      <button type="button" id="btn-reset-collection-search" style="margin-top: 12px; background: rgba(255,255,255,0.08); border: 1px solid var(--border-glass); color: #fff; padding: 6px 14px; border-radius: 6px; font-size: 0.8rem; cursor: pointer;">Filter zurücksetzen</button>
     `;
     dashboard.appendChild(emptySearchEl);
     emptySearchEl.querySelector('#btn-reset-collection-search').addEventListener('click', () => {
       activeSearchQuery = '';
       activeTcgFilter = 'all';
+      activeProductTypeFilter = 'all';
       const inpSearch = document.querySelector('#inp-search');
       if (inpSearch) inpSearch.value = '';
       container.innerHTML = '';
@@ -3126,7 +3290,7 @@ function renderCollectionTab(container) {
       diffClass = 'stable';
     }
 
-    const titleInfo = splitCardTitle(card.card_id);
+    const titleInfo = splitCardTitle(card.card_id, card.tcg);
 
     wrapper.innerHTML = `
       <div class="watchlist-item-swipe-bg">
@@ -3137,11 +3301,14 @@ function renderCollectionTab(container) {
       </div>
       <div class="watchlist-item glass-panel" data-card-id="${card.id}" data-card-uuid="${card.card_id}">
         <div class="watchlist-item-img-container">
-          <img class="watchlist-item-img" src="${getProxiedImageUrl(card.image_url)}" loading="lazy" decoding="async" fetchpriority="low" referrerpolicy="no-referrer" onerror="handleCardImageError(this)">
+          <img class="watchlist-item-img ${titleInfo.isSealed ? 'is-sealed' : ''}" src="${getProxiedImageUrl(card.image_url)}" loading="lazy" decoding="async" fetchpriority="low" referrerpolicy="no-referrer" onerror="handleCardImageError(this)">
           ${desktopDeleteBtnHtml}
         </div>
         <div class="watchlist-item-info">
-          <span class="watchlist-item-tcg">${card.tcg}</span>
+          <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+            <span class="watchlist-item-tcg">${card.tcg}</span>
+            ${renderSealedTypeBadgeHtml(titleInfo)}
+          </div>
           <span class="watchlist-item-name">${titleInfo.name}</span>
           <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 2px;">
             ${titleInfo.setName ? `<span style="font-size: 0.72rem; color: #a1a1aa;">📁 ${titleInfo.setName}</span>` : ''}
@@ -3585,6 +3752,7 @@ async function renderAnalyticsTab(container) {
     label: 'Zustände',
     options: [
       { value: 'ALL', label: 'Alle Zustände' },
+      { value: 'SEALED', label: 'Sealed (OVP)', short: 'OVP' },
       { value: 'NM', label: 'Near Mint (NM)', short: 'NM' },
       { value: 'EX', label: 'Excellent (EX)', short: 'EX' },
       { value: 'GD', label: 'Good (GD)', short: 'GD' },
@@ -3596,6 +3764,32 @@ async function renderAnalyticsTab(container) {
     onChange: onFilterChange
   });
   controlsContainer.appendChild(condDropdown);
+
+  // 2b. Product Type Filter (Singles vs Sealed / Displays / UPCs / ETBs)
+  const analyticsTypeContainer = document.createElement('div');
+  analyticsTypeContainer.className = 'watchlist-sort-container';
+  analyticsTypeContainer.innerHTML = `
+    <svg style="width: 13px; height: 13px; color: var(--text-muted);" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+      <path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/>
+      <path d="m3.3 7 8.7 5 8.7-5"/>
+      <path d="M12 22V12"/>
+    </svg>
+    <select id="select-analytics-type" class="watchlist-sort-select" aria-label="Produkttyp Filter" style="font-size: 0.78rem;">
+      <option value="all" ${analyticsProductTypeFilter === 'all' ? 'selected' : ''}>Alle Typen</option>
+      <option value="singles" ${analyticsProductTypeFilter === 'singles' ? 'selected' : ''}>Einzelkarten</option>
+      <option value="sealed" ${analyticsProductTypeFilter === 'sealed' ? 'selected' : ''}>Alle Sealed</option>
+      <option value="display" ${analyticsProductTypeFilter === 'display' ? 'selected' : ''}>Displays & Cases</option>
+      <option value="upc-promo" ${analyticsProductTypeFilter === 'upc-promo' ? 'selected' : ''}>UPCs & Promo Boxen</option>
+      <option value="etb" ${analyticsProductTypeFilter === 'etb' ? 'selected' : ''}>ETBs</option>
+      <option value="tin-blister" ${analyticsProductTypeFilter === 'tin-blister' ? 'selected' : ''}>Tins & Blister</option>
+      <option value="booster-deck" ${analyticsProductTypeFilter === 'booster-deck' ? 'selected' : ''}>Booster & Decks</option>
+    </select>
+  `;
+  analyticsTypeContainer.querySelector('#select-analytics-type').addEventListener('change', (e) => {
+    analyticsProductTypeFilter = e.target.value;
+    onFilterChange();
+  });
+  controlsContainer.appendChild(analyticsTypeContainer);
 
   // 3. Language Multi-Select
   const langDropdown = createMultiSelectDropdown({
@@ -3729,9 +3923,12 @@ async function renderAnalyticsTab(container) {
         };
       });
 
-      // Filter scanned cards by TCG multi-selection if specified
+      // Filter scanned cards by TCG and product type if specified
       if (analyticsSelectedTCGs.length > 0 && !analyticsSelectedTCGs.includes('ALL')) {
         scannedCards = scannedCards.filter(c => analyticsSelectedTCGs.includes(c.tcg));
+      }
+      if (analyticsProductTypeFilter !== 'all') {
+        scannedCards = scannedCards.filter(c => matchesProductTypeFilter(c.card_id, analyticsProductTypeFilter));
       }
 
       // Enrich with global custom images
@@ -3865,6 +4062,10 @@ async function renderAnalyticsTab(container) {
         }
       } catch (err) {}
 
+      if (analyticsProductTypeFilter !== 'all') {
+        scannedCards = scannedCards.filter(c => matchesProductTypeFilter(c.card_id, analyticsProductTypeFilter));
+      }
+
       if (scannedCards.length === 0) {
         dashboard.innerHTML = `
           <div class="empty-state glass-panel" style="padding: 32px 16px;">
@@ -3918,10 +4119,13 @@ async function renderAnalyticsTab(container) {
         itemEl.innerHTML = `
           <div class="watchlist-item glass-panel" data-card-id="${card.card_id}">
             <div class="watchlist-item-img-container">
-              <img class="watchlist-item-img" src="${getProxiedImageUrl(card.image_url)}" loading="lazy" decoding="async" fetchpriority="low" referrerpolicy="no-referrer" onerror="handleCardImageError(this)">
+              <img class="watchlist-item-img ${titleInfo.isSealed ? 'is-sealed' : ''}" src="${getProxiedImageUrl(card.image_url)}" loading="lazy" decoding="async" fetchpriority="low" referrerpolicy="no-referrer" onerror="handleCardImageError(this)">
             </div>
             <div class="watchlist-item-info">
-              <span class="watchlist-item-tcg">${card.tcg}</span>
+              <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                <span class="watchlist-item-tcg">${card.tcg}</span>
+                ${renderSealedTypeBadgeHtml(titleInfo)}
+              </div>
               <span class="watchlist-item-name">${titleInfo.name}</span>
               <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 2px;">
                 ${titleInfo.setName ? `<span style="font-size: 0.72rem; color: #a1a1aa;">📁 ${titleInfo.setName}</span>` : ''}
@@ -4053,12 +4257,18 @@ function buildCardmarketSearchUrl(item) {
   const sellerCountryVal = rawLoc === 'DE' ? '7' : '';
   const languageVal = LANGUAGE_URL_MAP[rawLang] || '1';
 
+  const isSealedItem = classifyProductFromId(cardId).isSealed;
+
   // Direct Cardmarket URL path if matched in DB e.g. "/de/OnePiece/Products/Singles/..." or "https://www.cardmarket.com..."
   if (cardId && !cardId.startsWith('/Manual/') && (cardId.startsWith('/') || cardId.includes('cardmarket.com'))) {
     let baseUrl = cardId.startsWith('/') ? `https://www.cardmarket.com${cardId}` : cardId;
     try {
       const urlObj = new URL(baseUrl);
-      urlObj.searchParams.set('minCondition', minConditionVal);
+      if (!isSealedItem) {
+        urlObj.searchParams.set('minCondition', minConditionVal);
+      } else {
+        urlObj.searchParams.delete('minCondition');
+      }
       if (sellerCountryVal) urlObj.searchParams.set('sellerCountry', sellerCountryVal);
       if (languageVal) urlObj.searchParams.set('language', languageVal);
       return urlObj.toString();
@@ -4148,7 +4358,7 @@ function buildCardmarketSearchUrl(item) {
   const gameSlug = getGameSlug(item, code);
   const cmSearchUrl = new URL(`https://www.cardmarket.com/de/${gameSlug}/Products/Search`);
   cmSearchUrl.searchParams.set('searchString', searchQuery.trim());
-  if (minConditionVal) cmSearchUrl.searchParams.set('minCondition', minConditionVal);
+  if (minConditionVal && !isSealedItem) cmSearchUrl.searchParams.set('minCondition', minConditionVal);
   if (sellerCountryVal) cmSearchUrl.searchParams.set('sellerCountry', sellerCountryVal);
   if (languageVal) cmSearchUrl.searchParams.set('language', languageVal);
 
@@ -6758,11 +6968,14 @@ async function loadCardDetails(cardId, tcg, pushState = true, initialImageUrl = 
       } catch (e) {}
     }
 
+    const isSealedDetail = classifyProductFromId(cardId).isSealed;
+    const defaultConditions = isSealedDetail ? ['ALL', 'SEALED'] : ['ALL', 'NM'];
+
     activeCardDetails = {
       cardId,
       tcg,
       rawHistory: parsedHistory,
-      conditions: conditions.length > 0 ? conditions : ['ALL', 'NM'],
+      conditions: conditions.length > 0 ? conditions : defaultConditions,
       locations: locations.length > 0 ? locations : ['ALL', 'DE'],
       languages: languages.length > 0 ? languages : ['ALL', 'EN'],
       isMarked: isCurrentlyMarked,
@@ -6778,11 +6991,12 @@ async function loadCardDetails(cardId, tcg, pushState = true, initialImageUrl = 
 
   } catch (err) {
     console.error('Error loading card details view:', err);
+    const isSealedDetail = classifyProductFromId(cardId).isSealed;
     activeCardDetails = {
       cardId,
       tcg,
       rawHistory: [],
-      conditions: ['ALL', 'NM'],
+      conditions: isSealedDetail ? ['ALL', 'SEALED'] : ['ALL', 'NM'],
       locations: ['ALL', 'DE'],
       languages: ['ALL', 'EN'],
       isMarked: (markedCards || []).some(m => m.card_id === cardId),
@@ -6988,12 +7202,15 @@ function renderDetail(container) {
 
   // 1. Meta Header Area
   const meta = formatCardMeta(details.cardId, '', '', '', details.tcg);
-  const cmSearchUrl = buildCardmarketSearchUrl({ cardId: details.cardId, name: meta.nameDe });
+  const cmSearchUrl = buildCardmarketSearchUrl({ cardId: details.cardId, name: meta.nameDe, tcg: details.tcg });
   const tcgplayerSearchUrl = getTCGPlayerSearchUrl(meta, { tcg: details.tcg });
   const metaHeader = document.createElement('div');
   metaHeader.className = 'detail-meta-header';
   metaHeader.innerHTML = `
-    <span class="hero-tcg">${details.tcg}</span>
+    <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+      <span class="hero-tcg">${details.tcg}</span>
+      ${renderSealedTypeBadgeHtml(meta)}
+    </div>
     <h1 class="hero-title">${meta.nameDe}</h1>
     <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 4px 0 8px 0;">
       ${meta.setNameDe ? `<span style="font-size: 0.8rem; color: #cbd5e1; background: rgba(255,255,255,0.06); padding: 3px 10px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.1); font-weight: 500;">📁 ${meta.setNameDe}</span>` : ''}
@@ -7016,10 +7233,10 @@ function renderDetail(container) {
   const imageBox = document.createElement('div');
   imageBox.className = 'detail-image-box';
   imageBox.innerHTML = `
-    <div class="hero-img-wrapper" style="position: relative; display: block;">
+    <div class="hero-img-wrapper ${meta.isSealed ? 'is-sealed' : ''}" style="position: relative; display: block;">
       <img class="hero-img" src="${getProxiedImageUrl(details.imageUrl)}" referrerpolicy="no-referrer" onerror="handleCardImageError(this)">
       <input type="file" id="input-card-file" accept="image/*" style="display: none;">
-      <button id="btn-upload-image" class="app-btn-edit-image">
+      <button type="button" id="btn-upload-image" class="app-btn-edit-image">
         <svg fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24" width="12" height="12">
           <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
         </svg>
@@ -7068,26 +7285,24 @@ function renderDetail(container) {
 
         if (globalErr) throw globalErr;
 
-        // 2. Keep the private watchlist record updated
-        await supabase
-          .from('marked_cards')
-          .delete()
-          .eq('card_id', details.cardId)
-          .eq('user_id', currentUser.id);
-
-        const { error } = await supabase
-          .from('marked_cards')
-          .insert({
-            user_id: currentUser.id,
-            tcg: details.tcg,
-            card_id: details.cardId,
-            image_url: uploadedUrl
-          });
-
-        if (error) throw error;
+        // 2. Keep private watchlist / collection image references updated
+        if (details.isMarked) {
+          await supabase
+            .from('marked_cards')
+            .update({ image_url: uploadedUrl })
+            .eq('card_id', details.cardId)
+            .eq('user_id', currentUser.id);
+        }
+        if (details.isCollected) {
+          await supabase
+            .from('collection_cards')
+            .update({ image_url: uploadedUrl })
+            .eq('card_id', details.cardId)
+            .eq('user_id', currentUser.id);
+        }
 
         setCachedCardImage(details.cardId, uploadedUrl);
-        await fetchMarkedCards(); // Refresh local watchlist copy in memory!
+        await Promise.all([fetchMarkedCards(), fetchCollectionCards()]);
 
         details.imageUrl = uploadedUrl;
         const heroImg = imageBox.querySelector('.hero-img');
@@ -7120,23 +7335,24 @@ function renderDetail(container) {
   }
 
   // Filters Controls
+  const formatCondOptionLabel = (c) => (c === 'SEALED' ? 'Sealed (OVP)' : c);
   const filterSection = document.createElement('div');
   filterSection.className = 'detail-filters';
   filterSection.innerHTML = `
     <div class="filter-item">
-      <label>Zustand</label>
+      <label for="sel-cond">${meta.isSealed ? 'Typ' : 'Zustand'}</label>
       <select id="sel-cond" class="app-dropdown">
-        ${details.conditions.map(c => `<option value="${c}" ${c === details.selectedCondition ? 'selected' : ''}>${c}</option>`).join('')}
+        ${details.conditions.map(c => `<option value="${c}" ${c === details.selectedCondition ? 'selected' : ''}>${formatCondOptionLabel(c)}</option>`).join('')}
       </select>
     </div>
     <div class="filter-item">
-      <label>Sprache</label>
+      <label for="sel-lang">Sprache</label>
       <select id="sel-lang" class="app-dropdown">
         ${details.languages.map(l => `<option value="${l}" ${l === details.selectedLanguage ? 'selected' : ''}>${LANGUAGE_NAMES_GERMAN[l] || l}</option>`).join('')}
       </select>
     </div>
     <div class="filter-item">
-      <label>Standort</label>
+      <label for="sel-loc">Standort</label>
       <select id="sel-loc" class="app-dropdown">
         ${details.locations.map(loc => `<option value="${loc}" ${loc === details.selectedLocation ? 'selected' : ''}>${loc}</option>`).join('')}
       </select>
@@ -7158,9 +7374,9 @@ function renderDetail(container) {
   const updatePricesAndChart = () => {
     // 1. Filter raw history data locally on the client
     const filteredHistory = details.rawHistory.filter(h => 
-      h.condition === details.selectedCondition &&
-      h.language === details.selectedLanguage &&
-      h.seller_country === details.selectedLocation
+      (details.selectedCondition === 'ALL' || h.condition === details.selectedCondition) &&
+      (details.selectedLanguage === 'ALL' || h.language === details.selectedLanguage) &&
+      (details.selectedLocation === 'ALL' || h.seller_country === details.selectedLocation)
     );
 
     statsSection.innerHTML = '';
@@ -7181,10 +7397,15 @@ function renderDetail(container) {
     const latestFlag = getFlagHtml('language', latest.matchedLanguage);
     const latestSellerFlag = getFlagHtml('seller', latest.matchedCountry);
     const latestDate = new Date(latest.scanned_at).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: '2-digit' });
+    const latestCondCode = meta.isSealed ? 'SEALED' : latest.matchedCondition;
+    const latestCondLabel = latestCondCode === 'SEALED' ? 'OVP' : latestCondCode;
 
     const baselineFlag = getFlagHtml('language', baseline.matchedLanguage);
     const baselineSellerFlag = getFlagHtml('seller', baseline.matchedCountry);
     const baselineDate = new Date(baseline.scanned_at).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: '2-digit' });
+    const baselineCondCode = meta.isSealed ? 'SEALED' : baseline.matchedCondition;
+    const baselineCondLabel = baselineCondCode === 'SEALED' ? 'OVP' : baselineCondCode;
+    const itemNoun = meta.isSealed ? 'Produkt' : 'Karte';
 
     // Compare prices and append % change badge
     const diffPercent = baseline.price > 0 ? ((latest.price - baseline.price) / baseline.price) * 100 : 0;
@@ -7203,7 +7424,7 @@ function renderDetail(container) {
         </div>
         <div class="tile-price">${latest.price.toFixed(2)} €</div>
         <div class="tile-meta">
-          <span>Karte: ${latestFlag} <span class="cm-badge cm-cond-${latest.matchedCondition}">${latest.matchedCondition}</span></span>
+          <span>${itemNoun}: ${latestFlag} <span class="cm-badge cm-cond-${latestCondCode}">${latestCondLabel}</span></span>
           <span>Händler: ${latestSellerFlag} (${latest.matchedCountry})</span>
           <span>Datum: ${latestDate}</span>
         </div>
@@ -7212,7 +7433,7 @@ function renderDetail(container) {
         <div class="tile-tag tag-first">Erster Scan</div>
         <div class="tile-price">${baseline.price.toFixed(2)} €</div>
         <div class="tile-meta">
-          <span>Karte: ${baselineFlag} <span class="cm-badge cm-cond-${baseline.matchedCondition}">${baseline.matchedCondition}</span></span>
+          <span>${itemNoun}: ${baselineFlag} <span class="cm-badge cm-cond-${baselineCondCode}">${baselineCondLabel}</span></span>
           <span>Händler: ${baselineSellerFlag} (${baseline.matchedCountry})</span>
           <span>Datum: ${baselineDate}</span>
         </div>
@@ -7707,6 +7928,493 @@ function renderDetail(container) {
   // Initial draw
   updatePricesAndChart();
   return wrapper;
+}
+
+// Modal Dialog to add Sealed Products (Displays, UPCs, ETBs, Promo Boxes, Tins, Blisters, etc.)
+function parseCardmarketProductUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  try {
+    const normalized = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    const urlObj = new URL(normalized);
+    if (!urlObj.hostname.toLowerCase().includes('cardmarket.com')) return null;
+
+    const parts = urlObj.pathname.split('/').filter(Boolean);
+    if (parts.length > 0 && parts[0].length === 2 && /^[a-z]{2}$/i.test(parts[0])) {
+      parts.shift();
+    }
+    const productsIdx = parts.findIndex(p => p.toLowerCase() === 'products');
+    if (productsIdx === -1 || parts.length < productsIdx + 3) return null;
+    const categorySlug = parts[productsIdx + 1];
+    if (categorySlug.toLowerCase() === 'search') return null;
+
+    const tcg = parts[0] || 'Pokemon';
+    const cardId = '/' + parts.join('/');
+    const info = classifyProductFromId(cardId);
+    const meta = formatCardMeta(cardId, '', '', '', tcg);
+
+    const langMap = { '1': 'EN', '2': 'FR', '3': 'DE', '4': 'ES', '5': 'IT', '7': 'JP', '8': 'ZH', '10': 'KO' };
+    const langParam = urlObj.searchParams.get('language');
+    const detectedLang = langParam ? (langMap[langParam] || null) : null;
+
+    return {
+      cardId,
+      tcg,
+      categorySlug,
+      productType: info.productType,
+      productTypeLabel: info.productTypeLabel,
+      isSealed: info.isSealed,
+      title: meta.nameDe,
+      language: detectedLang
+    };
+  } catch (e) {
+    return null;
+  }
+}
+
+function openAddSealedProductModal(defaultTarget = 'collection', refreshContainer = null) {
+  if (!currentUser) {
+    showToast('Bitte zuerst einloggen.');
+    return;
+  }
+
+  // Remove any stale dialog instance
+  document.querySelectorAll('dialog.sealed-modal').forEach(el => el.remove());
+
+  const dialog = document.createElement('dialog');
+  dialog.className = 'sealed-modal';
+  dialog.setAttribute('closedby', 'any');
+  dialog.setAttribute('aria-labelledby', 'sealed-modal-title');
+
+  const checkCollection = defaultTarget === 'collection';
+  const checkWatchlist = defaultTarget === 'watchlist';
+
+  dialog.innerHTML = `
+    <div class="sealed-modal-inner">
+      <div class="sealed-modal-header">
+        <div>
+          <span class="sealed-modal-eyebrow">Sealed Tracker</span>
+          <h1 id="sealed-modal-title" class="sealed-modal-title">Display oder Promo Box speichern</h1>
+        </div>
+        <button type="button" class="sealed-modal-close" aria-label="Dialog schließen">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
+          </svg>
+        </button>
+      </div>
+
+      <form id="sealed-add-form" class="sealed-modal-form" novalidate>
+        <div class="sealed-field">
+          <label for="sealed-cm-url">Cardmarket-Link <span class="sealed-optional">(optional – füllt automatisch aus)</span></label>
+          <input
+            type="url"
+            id="sealed-cm-url"
+            name="cardmarket_url"
+            placeholder="https://www.cardmarket.com/de/Pokemon/Products/Box-Sets/..."
+            autocorrect="off"
+            autocapitalize="none"
+            spellcheck="false"
+            enterkeyhint="next"
+            autofocus
+          >
+          <span id="sealed-url-status" class="sealed-field-hint" aria-live="polite"></span>
+        </div>
+
+        <div class="sealed-field">
+          <label for="sealed-name">Produktname <span aria-hidden="true" class="sealed-required">*</span></label>
+          <input
+            type="text"
+            id="sealed-name"
+            name="product_name"
+            placeholder="z.B. Pokémon 151 Ultra-Premium Collection"
+            required
+            minlength="2"
+            maxlength="140"
+            enterkeyhint="next"
+          >
+        </div>
+
+        <div class="sealed-field-grid">
+          <div class="sealed-field">
+            <label for="sealed-category">Kategorie</label>
+            <select id="sealed-category" name="category">
+              <option value="Booster-Boxes">Display / Booster Box</option>
+              <option value="UPC">UPC / Premium Box</option>
+              <option value="Promo-Box">Promo Box / Collection Box</option>
+              <option value="Elite-Trainer-Boxes">Elite Trainer Box (ETB)</option>
+              <option value="Tins">Tin / Mini Tin</option>
+              <option value="Blisters">Blister</option>
+              <option value="Booster-Bundles">Booster Bundle</option>
+              <option value="Boosters">Booster Pack</option>
+              <option value="Theme-Decks">Starter / Theme Deck</option>
+              <option value="Cases">Case</option>
+              <option value="Sealed">Sonstiges Sealed</option>
+            </select>
+          </div>
+
+          <div class="sealed-field">
+            <label for="sealed-tcg">TCG</label>
+            <select id="sealed-tcg" name="tcg">
+              <option value="Pokemon">Pokémon</option>
+              <option value="OnePiece">One Piece</option>
+              <option value="YuGiOh">Yu-Gi-Oh!</option>
+              <option value="Magic">Magic</option>
+              <option value="Lorcana">Lorcana</option>
+              <option value="DragonBall">Dragon Ball</option>
+              <option value="Riftbound">Riftbound</option>
+              <option value="Digimon">Digimon</option>
+              <option value="StarWarsUnlimited">Star Wars Unlimited</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="sealed-field-grid">
+          <div class="sealed-field">
+            <label for="sealed-language">Sprache</label>
+            <select id="sealed-language" name="language">
+              <option value="DE">Deutsch (DE)</option>
+              <option value="EN">Englisch (EN)</option>
+              <option value="JP">Japanisch (JP)</option>
+              <option value="ZH">Chinesisch (ZH)</option>
+              <option value="KO">Koreanisch (KO)</option>
+              <option value="FR">Französisch (FR)</option>
+              <option value="ALL">Alle Sprachen</option>
+            </select>
+          </div>
+
+          <div class="sealed-field">
+            <label for="sealed-location">Händlerstandort</label>
+            <select id="sealed-location" name="seller_country">
+              <option value="DE">Deutschland (DE)</option>
+              <option value="ALL">Alle Länder (EU)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="sealed-field-grid">
+          <div class="sealed-field">
+            <label for="sealed-purchase-price">Einkaufspreis / EK (€) <span class="sealed-optional">(optional)</span></label>
+            <input
+              type="text"
+              id="sealed-purchase-price"
+              name="purchase_price"
+              inputmode="decimal"
+              placeholder="z.B. 139,90"
+              enterkeyhint="next"
+            >
+          </div>
+
+          <div class="sealed-field">
+            <label for="sealed-market-price">Aktueller Marktpreis (€) <span class="sealed-optional">(optional)</span></label>
+            <input
+              type="text"
+              id="sealed-market-price"
+              name="market_price"
+              inputmode="decimal"
+              placeholder="z.B. 189,00"
+              enterkeyhint="done"
+            >
+          </div>
+        </div>
+
+        <div class="sealed-field">
+          <label for="sealed-image-file">Produktbild <span class="sealed-optional">(optional)</span></label>
+          <input type="file" id="sealed-image-file" name="image_file" accept="image/*" class="sealed-file-input">
+        </div>
+
+        <fieldset class="sealed-targets-fieldset">
+          <legend>Speichern in</legend>
+          <div class="sealed-checkbox-row">
+            <label class="sealed-checkbox-label">
+              <input type="checkbox" id="sealed-save-collection" name="save_collection" ${checkCollection ? 'checked' : ''}>
+              <span>Collection (Sammlung)</span>
+            </label>
+            <label class="sealed-checkbox-label">
+              <input type="checkbox" id="sealed-save-watchlist" name="save_watchlist" ${checkWatchlist ? 'checked' : ''}>
+              <span>Watchlist (Merkzettel)</span>
+            </label>
+          </div>
+        </fieldset>
+
+        <div id="sealed-form-error" class="sealed-form-error" role="status" aria-live="polite"></div>
+
+        <div class="sealed-modal-actions">
+          <button type="button" id="btn-sealed-cancel" class="btn btn-secondary">Abbrechen</button>
+          <button type="submit" id="btn-sealed-submit" class="btn btn-primary">Produkt speichern</button>
+        </div>
+      </form>
+    </div>
+  `;
+
+  document.body.appendChild(dialog);
+
+  // Fallback light-dismiss for browsers without native dialog closedby support
+  if (!('closedBy' in HTMLDialogElement.prototype)) {
+    const isOutside = (e) => {
+      const r = dialog.getBoundingClientRect();
+      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+    };
+    let pressedOutside = false;
+    dialog.addEventListener('pointerdown', (e) => { pressedOutside = isOutside(e); });
+    dialog.addEventListener('pointerup', (e) => {
+      if (pressedOutside && isOutside(e)) dialog.close('cancel');
+    });
+  }
+
+  dialog.addEventListener('close', () => {
+    dialog.returnValue = '';
+    dialog.remove();
+  });
+
+  const closeBtn = dialog.querySelector('.sealed-modal-close');
+  const cancelBtn = dialog.querySelector('#btn-sealed-cancel');
+  closeBtn.addEventListener('click', () => dialog.close('cancel'));
+  cancelBtn.addEventListener('click', () => dialog.close('cancel'));
+
+  const form = dialog.querySelector('#sealed-add-form');
+  const urlInput = dialog.querySelector('#sealed-cm-url');
+  const urlStatus = dialog.querySelector('#sealed-url-status');
+  const nameInput = dialog.querySelector('#sealed-name');
+  const categorySelect = dialog.querySelector('#sealed-category');
+  const tcgSelect = dialog.querySelector('#sealed-tcg');
+  const langSelect = dialog.querySelector('#sealed-language');
+  const locSelect = dialog.querySelector('#sealed-location');
+  const purchaseInput = dialog.querySelector('#sealed-purchase-price');
+  const marketInput = dialog.querySelector('#sealed-market-price');
+  const fileInput = dialog.querySelector('#sealed-image-file');
+  const chkCollection = dialog.querySelector('#sealed-save-collection');
+  const chkWatchlist = dialog.querySelector('#sealed-save-watchlist');
+  const errorBox = dialog.querySelector('#sealed-form-error');
+  const submitBtn = dialog.querySelector('#btn-sealed-submit');
+
+  let parsedCmUrl = null;
+
+  const mapTypeToCategoryOption = (productType) => {
+    const map = {
+      'display': 'Booster-Boxes',
+      'upc': 'UPC',
+      'promo-box': 'Promo-Box',
+      'etb': 'Elite-Trainer-Boxes',
+      'tin': 'Tins',
+      'blister': 'Blisters',
+      'bundle': 'Booster-Bundles',
+      'booster': 'Boosters',
+      'deck': 'Theme-Decks',
+      'case': 'Cases',
+      'sealed': 'Sealed',
+      'lot': 'Sealed',
+      'set': 'Sealed'
+    };
+    return map[productType] || 'Sealed';
+  };
+
+  urlInput.addEventListener('input', () => {
+    const raw = urlInput.value.trim();
+    errorBox.textContent = '';
+    if (!raw) {
+      parsedCmUrl = null;
+      urlStatus.textContent = '';
+      urlStatus.classList.remove('is-matched');
+      return;
+    }
+
+    const parsed = parseCardmarketProductUrl(raw);
+    if (parsed) {
+      parsedCmUrl = parsed;
+      if (parsed.title && !nameInput.dataset.userEdited) {
+        nameInput.value = parsed.title;
+      }
+      if (parsed.isSealed) {
+        categorySelect.value = mapTypeToCategoryOption(parsed.productType);
+      }
+      const matchingTcg = Array.from(tcgSelect.options).find(
+        opt => opt.value.toLowerCase() === parsed.tcg.toLowerCase()
+      );
+      if (matchingTcg) tcgSelect.value = matchingTcg.value;
+      if (parsed.language) {
+        const matchingLang = Array.from(langSelect.options).find(opt => opt.value === parsed.language);
+        if (matchingLang) langSelect.value = matchingLang.value;
+      }
+      urlStatus.textContent = `Cardmarket-Link erkannt: ${parsed.productTypeLabel} · ${parsed.tcg}`;
+      urlStatus.classList.add('is-matched');
+    } else {
+      parsedCmUrl = null;
+      urlStatus.textContent = 'Kein gültiger Cardmarket-Produktlink erkannt (du kannst das Produkt trotzdem manuell speichern).';
+      urlStatus.classList.remove('is-matched');
+    }
+  });
+
+  nameInput.addEventListener('input', () => {
+    nameInput.dataset.userEdited = nameInput.value.trim() ? 'true' : '';
+    nameInput.removeAttribute('aria-invalid');
+    errorBox.textContent = '';
+  });
+
+  const parseOptionalPrice = (raw) => {
+    const cleaned = (raw || '').trim().replace(/€/g, '').replace(/\s+/g, '');
+    if (!cleaned) return null;
+    const normalized = cleaned.includes(',') && cleaned.includes('.')
+      ? cleaned.replace(/\./g, '').replace(',', '.')
+      : cleaned.replace(',', '.');
+    const val = parseFloat(normalized);
+    if (isNaN(val) || val < 0) return NaN;
+    return parseFloat(val.toFixed(2));
+  };
+
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    errorBox.textContent = '';
+
+    const productName = nameInput.value.trim();
+    if (!productName || productName.length < 2) {
+      nameInput.setAttribute('aria-invalid', 'true');
+      errorBox.textContent = 'Bitte gib einen Produktnamen ein (mind. 2 Zeichen).';
+      nameInput.focus();
+      return;
+    }
+
+    const saveToCollection = chkCollection.checked;
+    const saveToWatchlist = chkWatchlist.checked;
+    if (!saveToCollection && !saveToWatchlist) {
+      errorBox.textContent = 'Bitte wähle mindestens Collection oder Watchlist aus.';
+      chkCollection.focus();
+      return;
+    }
+
+    const purchasePrice = parseOptionalPrice(purchaseInput.value);
+    if (Number.isNaN(purchasePrice)) {
+      errorBox.textContent = 'Bitte gib einen gültigen Einkaufspreis ein (z.B. 139,90).';
+      purchaseInput.focus();
+      return;
+    }
+
+    const marketPrice = parseOptionalPrice(marketInput.value);
+    if (Number.isNaN(marketPrice)) {
+      errorBox.textContent = 'Bitte gib einen gültigen Marktpreis ein (z.B. 189,00).';
+      marketInput.focus();
+      return;
+    }
+
+    const tcg = parsedCmUrl?.tcg || tcgSelect.value || 'Pokemon';
+    const categorySlug = categorySelect.value || 'Sealed';
+    const language = langSelect.value || 'DE';
+    const sellerCountry = locSelect.value || 'DE';
+
+    const nameSlug = productName
+      .normalize('NFKD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-zA-Z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'Sealed-Product';
+
+    const cardId = parsedCmUrl?.cardId || `/Manual/Sealed/${tcg}/${categorySlug}/${nameSlug}`;
+
+    submitBtn.disabled = true;
+    submitBtn.textContent = 'Wird gespeichert...';
+
+    try {
+      let uploadedImageUrl = null;
+      const imageFile = fileInput.files?.[0];
+      if (imageFile) {
+        const base64Raw = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result);
+          reader.onerror = (err) => reject(err);
+          reader.readAsDataURL(imageFile);
+        });
+        uploadedImageUrl = await uploadImageToStorage(cardId, base64Raw);
+        if (uploadedImageUrl) {
+          await supabase.from('card_images').upsert({
+            card_id: cardId,
+            tcg,
+            image_url: uploadedImageUrl,
+            updated_at: new Date().toISOString()
+          });
+          setCachedCardImage(cardId, uploadedImageUrl);
+        }
+      }
+
+      const nowIso = new Date().toISOString();
+
+      if (saveToCollection) {
+        const collectPayload = {
+          user_id: currentUser.id,
+          tcg,
+          card_id: cardId,
+          image_url: uploadedImageUrl,
+          comment: formatCollectionMetaComment('SEALED', language, sellerCountry),
+          created_at: nowIso
+        };
+        if (purchasePrice !== null) {
+          collectPayload.purchase_price = purchasePrice;
+        }
+        const { error: collErr } = await supabase
+          .from('collection_cards')
+          .insert(collectPayload);
+        if (collErr && collErr.code !== '23505') throw collErr;
+        if (collErr && collErr.code === '23505' && purchasePrice !== null) {
+          await supabase
+            .from('collection_cards')
+            .update({ purchase_price: purchasePrice, ...(uploadedImageUrl ? { image_url: uploadedImageUrl } : {}) })
+            .eq('user_id', currentUser.id)
+            .eq('card_id', cardId);
+        }
+      }
+
+      if (saveToWatchlist) {
+        const { error: markErr } = await supabase
+          .from('marked_cards')
+          .insert({
+            user_id: currentUser.id,
+            tcg,
+            card_id: cardId,
+            image_url: uploadedImageUrl,
+            condition: 'SEALED',
+            language,
+            seller_country: sellerCountry,
+            created_at: nowIso
+          });
+        if (markErr && markErr.code !== '23505') throw markErr;
+      }
+
+      if (marketPrice !== null && marketPrice > 0) {
+        const metaPrefix = `[${language}|${sellerCountry}|SEALED${uploadedImageUrl ? `|${uploadedImageUrl}` : ''}]`;
+        await supabase.from('price_history').insert({
+          tcg,
+          card_id: cardId,
+          price: marketPrice,
+          condition: 'SEALED',
+          language,
+          seller_country: sellerCountry,
+          comment: metaPrefix,
+          user_id: currentUser.id,
+          scanned_at: nowIso
+        });
+      }
+
+      await Promise.all([fetchMarkedCards(), fetchCollectionCards()]);
+      updateDashboardTabCounts();
+
+      dialog.close('saved');
+      showToast(`"${productName}" erfolgreich gespeichert!`);
+
+      const targetContainer = refreshContainer || document.getElementById('dashboard-tab-content');
+      if (targetContainer && currentView === 'dashboard') {
+        if (activeDashboardTab === 'watchlist') {
+          renderWatchlistTab(targetContainer);
+        } else if (activeDashboardTab === 'collection') {
+          renderCollectionTab(targetContainer);
+        }
+      }
+    } catch (err) {
+      console.error('Failed to save sealed product:', err);
+      errorBox.textContent = `Fehler beim Speichern: ${err.message || 'Unbekannter Fehler'}`;
+      submitBtn.disabled = false;
+      submitBtn.textContent = 'Produkt speichern';
+    }
+  });
+
+  dialog.showModal();
 }
 
 // Start PWA Router

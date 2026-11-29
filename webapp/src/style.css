@@ -1572,3 +1572,305 @@ button.btn {
 .detail-nav-btn.next-btn {
   right: 20px;
 }
+
+/* Sealed Product Badges, Image Framing & Quick-Add Button */
+.sealed-type-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--warning-bg);
+  border: 1px solid var(--warning-border);
+  color: var(--warning-text);
+  font-size: 0.65rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  line-height: 1.4;
+}
+
+.cm-badge.cm-cond-SEALED {
+  background: var(--warning-bg);
+  color: var(--warning-text);
+  border-color: var(--warning-border);
+}
+
+.watchlist-item-img.is-sealed {
+  object-fit: contain;
+  padding: 3px;
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.hero-img-wrapper.is-sealed {
+  max-width: 260px;
+  aspect-ratio: auto;
+  min-height: 150px;
+  padding: 10px;
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.hero-img-wrapper.is-sealed .hero-img {
+  object-fit: contain;
+  max-height: 240px;
+}
+
+.btn-add-sealed {
+  border-color: var(--warning-border);
+  color: var(--warning-text);
+  background: var(--warning-bg);
+}
+
+.btn-add-sealed:hover {
+  background: rgba(245, 158, 11, 0.2);
+  border-color: rgba(245, 158, 11, 0.45);
+  color: #fde68a;
+}
+
+/* Native Modal Dialog: Add Sealed Product */
+dialog.sealed-modal {
+  margin: auto;
+  padding: 0;
+  width: min(460px, calc(100vw - 24px));
+  max-height: min(90dvh, 760px);
+  border: 1px solid var(--border-hover);
+  border-radius: var(--radius-xl);
+  background: var(--bg-card);
+  color: var(--text-primary);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.78);
+  overflow: auto;
+}
+
+dialog.sealed-modal:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.sealed-modal::backdrop {
+  background: rgba(0, 0, 0, 0.76);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+dialog.sealed-modal[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.sealed-modal-inner {
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.sealed-modal-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.sealed-modal-eyebrow {
+  display: inline-block;
+  font-size: 0.68rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--warning-text);
+  margin-bottom: 2px;
+}
+
+.sealed-modal-title {
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: #ffffff;
+  letter-spacing: -0.015em;
+  line-height: 1.3;
+}
+
+.sealed-modal-close {
+  width: 36px;
+  height: 36px;
+  min-width: 36px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.sealed-modal-close:hover {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: var(--border-hover);
+  color: #ffffff;
+}
+
+.sealed-modal-close:focus-visible,
+.sealed-modal-form input:focus-visible,
+.sealed-modal-form select:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+
+.sealed-modal-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.sealed-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.sealed-field label {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.sealed-optional {
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+.sealed-required {
+  color: var(--danger-text);
+}
+
+.sealed-field input[type="text"],
+.sealed-field input[type="url"],
+.sealed-field select {
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-family: var(--font-family);
+  font-size: max(1rem, 1em);
+  line-height: 1.35;
+  transition: border-color 0.15s ease;
+}
+
+.sealed-field input:user-invalid,
+.sealed-field input[aria-invalid="true"] {
+  border-color: var(--danger-border);
+}
+
+.sealed-field select {
+  appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='none' viewBox='0 0 24 24' stroke='rgba(255,255,255,0.45)' stroke-width='2'%3E%3Cpath stroke-linecap='round' stroke-linejoin='round' d='M19.5 8.25l-7.5 7.5-7.5-7.5'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  background-size: 13px;
+  padding-right: 30px;
+  cursor: pointer;
+}
+
+.sealed-field select option {
+  background: #18181b;
+  color: #ffffff;
+}
+
+.sealed-file-input {
+  font-size: 0.82rem;
+  color: var(--text-secondary);
+  padding: 8px 10px;
+  border-radius: var(--radius);
+  border: 1px dashed var(--border);
+  background: var(--bg-surface);
+  cursor: pointer;
+}
+
+.sealed-field-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.sealed-field-hint {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  min-height: 1em;
+}
+
+.sealed-field-hint.is-matched {
+  color: var(--success-text);
+  font-weight: 500;
+}
+
+.sealed-targets-fieldset {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 10px 12px;
+  background: var(--bg-surface);
+}
+
+.sealed-targets-fieldset legend {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  padding: 0 6px;
+}
+
+.sealed-checkbox-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  margin-top: 2px;
+}
+
+.sealed-checkbox-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  font-size: 0.85rem;
+  font-weight: 500;
+  color: var(--text-primary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.sealed-checkbox-label input[type="checkbox"] {
+  width: 17px;
+  height: 17px;
+  accent-color: #ffffff;
+  cursor: pointer;
+}
+
+.sealed-form-error {
+  font-size: 0.8rem;
+  font-weight: 500;
+  color: var(--danger-text);
+  min-height: 1.1em;
+}
+
+.sealed-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+
+.sealed-modal-actions .btn {
+  min-height: 44px;
+}
+
+@media (max-width: 440px) {
+  .sealed-field-grid {
+    grid-template-columns: 1fr;
+  }
+}
