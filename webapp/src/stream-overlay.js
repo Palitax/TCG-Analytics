@@ -183,11 +183,38 @@ export class StreamOverlay {
     this.isListOpen = false;
     this.searchTerm = '';
     this.currentInputPrice = '';
+    this.syncStatus = 'idle'; // 'idle' | 'syncing' | 'synced' | 'error'
+    this.syncStatusText = '';
     this.onProgress = options.onProgress || null;
     this.onChange = options.onChange || null;
+    this.onSyncRequest = options.onSyncRequest || null;
     this.keyListener = null;
 
     this.bindKeyboardShortcuts();
+  }
+
+  setSyncStatus(status, text = '') {
+    this.syncStatus = status || 'idle';
+    this.syncStatusText = text || '';
+    const syncBtn = this.container?.querySelector('#so-sync-trigger-btn');
+    if (syncBtn) {
+      syncBtn.disabled = this.syncStatus === 'syncing';
+      syncBtn.dataset.state = this.syncStatus;
+      const iconEl = syncBtn.querySelector('.so-sync-icon');
+      const labelEl = syncBtn.querySelector('.so-sync-label');
+      if (iconEl) {
+        iconEl.classList.toggle('so-spin', this.syncStatus === 'syncing');
+      }
+      if (labelEl) {
+        if (this.syncStatus === 'syncing') {
+          labelEl.textContent = 'Sync...';
+        } else if (this.syncStatus === 'error') {
+          labelEl.textContent = 'Retry Sync';
+        } else {
+          labelEl.textContent = this.syncStatusText || 'Sync';
+        }
+      }
+    }
   }
 
   getStats() {
@@ -289,15 +316,17 @@ export class StreamOverlay {
     }
   }
 
-  loadQueue(items) {
-    this.queue = items || [];
-    this.currentIndex = 0;
+  loadQueue(items, options = {}) {
+    const { index = 0, silent = true } = options || {};
+    this.queue = Array.isArray(items) ? items : [];
+    const safeIndex = Math.max(0, Math.min(Number.isFinite(index) ? index : 0, this.queue.length));
+    this.currentIndex = safeIndex;
     this.isListOpen = false;
     this.searchTerm = '';
-    const firstCard = this.queue[0];
-    this.currentInputPrice = (firstCard && firstCard.soldPrice != null) ? String(firstCard.soldPrice).replace('.', ',') : '';
+    const activeCard = this.queue[this.currentIndex];
+    this.currentInputPrice = (activeCard && activeCard.soldPrice != null) ? String(activeCard.soldPrice).replace('.', ',') : '';
     this.render();
-    if (this.onChange) this.onChange(this.queue, this.currentIndex);
+    if (!silent && this.onChange) this.onChange(this.queue, this.currentIndex);
   }
 
   jumpToCard(index) {
@@ -636,6 +665,7 @@ export class StreamOverlay {
     if (!this.container) return;
 
     if (this.queue.length === 0) {
+      const syncLabel = this.syncStatus === 'syncing' ? 'Sync...' : (this.syncStatus === 'error' ? 'Retry Sync' : 'Aus Cloud laden');
       this.container.innerHTML = `
         <div class="stream-overlay-empty glass-panel">
           <div class="empty-icon" style="margin-bottom: 1rem;">
@@ -649,8 +679,23 @@ export class StreamOverlay {
           <p style="color: #a1a1aa; max-width: 440px; margin-top: 0.5rem; font-size: 0.875rem; line-height: 1.5;">
             Importiere eine CSV-Datei im Bulk Scan Tab und klicke auf <strong>"An Stream Overlay senden"</strong>, um deine Verkaufssession auf dem iPad zu starten!
           </p>
+          ${this.onSyncRequest ? `
+            <button class="so-btn-list-trigger so-btn-sync-trigger" id="so-sync-trigger-btn" data-state="${this.syncStatus}" style="margin-top: 1.25rem;" ${this.syncStatus === 'syncing' ? 'disabled' : ''}>
+              <svg class="so-sync-icon ${this.syncStatus === 'syncing' ? 'so-spin' : ''}" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+                <path d="M3 3v5h5" />
+                <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
+                <path d="M16 16h5v5" />
+              </svg>
+              <span class="so-sync-label">${syncLabel}</span>
+            </button>
+          ` : ''}
         </div>
       `;
+      const emptySyncBtn = this.container.querySelector('#so-sync-trigger-btn');
+      if (emptySyncBtn && this.onSyncRequest) {
+        emptySyncBtn.addEventListener('click', () => this.onSyncRequest());
+      }
       return;
     }
 
@@ -704,8 +749,10 @@ export class StreamOverlay {
       if (restartBtn) {
         restartBtn.addEventListener('click', () => {
           this.currentIndex = 0;
-          this.currentInputPrice = '';
+          const firstCard = this.queue[0];
+          this.currentInputPrice = (firstCard && firstCard.soldPrice != null) ? String(firstCard.soldPrice).replace('.', ',') : '';
           this.render();
+          if (this.onChange) this.onChange(this.queue, this.currentIndex);
         });
       }
 
@@ -762,7 +809,18 @@ export class StreamOverlay {
             </div>
           </div>
 
-          <div style="display: flex; align-items: center; gap: 0.75rem;">
+          <div style="display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap;">
+            ${this.onSyncRequest ? `
+              <button class="so-btn-list-trigger so-btn-sync-trigger" id="so-sync-trigger-btn" data-state="${this.syncStatus}" title="Neueste CSV aus der Cloud abrufen" ${this.syncStatus === 'syncing' ? 'disabled' : ''}>
+                <svg class="so-sync-icon ${this.syncStatus === 'syncing' ? 'so-spin' : ''}" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+                  <path d="M3 3v5h5" />
+                  <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
+                  <path d="M16 16h5v5" />
+                </svg>
+                <span class="so-sync-label">${this.syncStatus === 'syncing' ? 'Sync...' : (this.syncStatus === 'error' ? 'Retry Sync' : (this.syncStatusText || 'Sync'))}</span>
+              </button>
+            ` : ''}
             <button class="so-btn-list-trigger" id="so-list-trigger-btn" title="Karten-Liste öffnen (Taste L)">
               <span>📋</span> Liste (${totalCards})
             </button>
@@ -881,6 +939,11 @@ export class StreamOverlay {
     `;
 
     // Event Listeners
+    const syncBtn = this.container.querySelector('#so-sync-trigger-btn');
+    if (syncBtn && this.onSyncRequest) {
+      syncBtn.addEventListener('click', () => this.onSyncRequest());
+    }
+
     const listBtn = this.container.querySelector('#so-list-trigger-btn');
     if (listBtn) {
       listBtn.addEventListener('click', () => this.toggleListModal());

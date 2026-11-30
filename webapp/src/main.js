@@ -32,6 +32,11 @@ let currentView = 'loading'; // 'loading', 'login', 'dashboard', 'detail'
 let activeDashboardTab = 'watchlist'; // 'watchlist', 'collection', 'analytics', 'bulk-scan', or 'stream-overlay'
 let lastOriginScreen = 'watchlist';
 let activeStreamQueue = [];
+let activeStreamIndex = 0;
+let activeStreamUpdatedAt = 0;
+let activeStreamRevisionId = null;
+let activeStreamCloudCreatedAt = null;
+const STREAM_CLIENT_ID = `client_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 let streamOverlayInstance = null;
 let bulkScannerInstance = new BulkScanner();
 let setBuilderInstance = new SetBuilder();
@@ -232,18 +237,71 @@ function initBatchSyncContainer(containerEl, totalCount, getUrlsFn, getOffsetFn,
   updateUI();
 }
 
-function loadCachedUserData(userId) {
-  try {
-    const cachedQueue = localStorage.getItem('cache_stream_queue');
-    if (cachedQueue) {
-      const parsedQueue = JSON.parse(cachedQueue);
-      if (parsedQueue && parsedQueue.length > 0) {
-        activeStreamQueue = parsedQueue;
-      }
-    }
-  } catch(e) {}
+function getStreamQueueCacheKey(userId) {
+  return userId ? `cache_stream_queue_${userId}` : null;
+}
 
+function loadCachedStreamQueue(userId) {
+  if (!userId) return null;
+  try {
+    // Remove legacy global unscoped key so different Google accounts never bleed into each other
+    if (localStorage.getItem('cache_stream_queue')) {
+      localStorage.removeItem('cache_stream_queue');
+    }
+    const key = getStreamQueueCacheKey(userId);
+    const raw = key ? localStorage.getItem(key) : null;
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return { queue: parsed, index: 0, timestamp: 0, revisionId: null, cloudCreatedAt: null };
+    }
+    if (parsed && Array.isArray(parsed.queue)) {
+      return {
+        queue: parsed.queue,
+        index: Number.isFinite(parsed.index) ? parsed.index : 0,
+        timestamp: Number.isFinite(parsed.timestamp) ? parsed.timestamp : 0,
+        revisionId: parsed.revisionId || null,
+        cloudCreatedAt: parsed.cloudCreatedAt || null
+      };
+    }
+  } catch (e) {}
+  return null;
+}
+
+function saveCachedStreamQueue(userId) {
   if (!userId) return;
+  try {
+    const key = getStreamQueueCacheKey(userId);
+    if (!key) return;
+    if (activeStreamQueue && activeStreamQueue.length > 0) {
+      localStorage.setItem(key, JSON.stringify({
+        queue: activeStreamQueue,
+        index: activeStreamIndex || 0,
+        timestamp: activeStreamUpdatedAt || 0,
+        revisionId: activeStreamRevisionId || null,
+        cloudCreatedAt: activeStreamCloudCreatedAt || null
+      }));
+    } else {
+      localStorage.removeItem(key);
+    }
+  } catch (e) {
+    console.warn('Failed to save stream queue cache:', e);
+  }
+}
+
+function loadCachedUserData(userId) {
+  if (!userId) return;
+  try {
+    const cachedStream = loadCachedStreamQueue(userId);
+    if (cachedStream && cachedStream.queue.length > 0 && activeStreamQueue.length === 0) {
+      activeStreamQueue = cachedStream.queue;
+      activeStreamIndex = cachedStream.index || 0;
+      activeStreamUpdatedAt = cachedStream.timestamp || 0;
+      activeStreamRevisionId = cachedStream.revisionId || null;
+      activeStreamCloudCreatedAt = cachedStream.cloudCreatedAt || null;
+    }
+  } catch (e) {}
+
   try {
     const cachedMarked = localStorage.getItem(`cache_marked_${userId}`);
     if (cachedMarked) {
@@ -271,13 +329,8 @@ function loadCachedUserData(userId) {
 }
 
 function saveCachedUserData(userId) {
-  try {
-    if (activeStreamQueue && activeStreamQueue.length > 0) {
-      localStorage.setItem('cache_stream_queue', JSON.stringify(activeStreamQueue));
-    }
-  } catch(e) {}
-
   if (!userId) return;
+  saveCachedStreamQueue(userId);
   try {
     const cleanMarked = (markedCards || []).filter(item => 
       item.card_id !== '__STREAM_QUEUE__' && 
@@ -342,7 +395,7 @@ function showLoadingProgress(show) {
   }
 }
 
-function showToast(message) {
+function showToast(message, type = 'success') {
   let toastContainer = document.getElementById('toast-container');
   if (!toastContainer) {
     toastContainer = document.createElement('div');
@@ -1002,52 +1055,8 @@ async function init() {
     console.warn('[PWA Init] Auth state change listener error:', e);
   }
 
-  // 1. Verify active Supabase auth session (triggers token auto-refresh if expiring)
-  try {
-    const sessionPromise = supabase.auth.getSession();
-    const timeoutPromise = new Promise((resolve) => setTimeout(() => resolve({ data: { session: null } }), 2500));
-    const { data: { session } } = await Promise.race([sessionPromise, timeoutPromise]);
-    if (session && session.user) {
-      currentUser = session.user;
-      document.dispatchEvent(new CustomEvent('TCG_TRACKER_SYNC_SESSION', {
-        detail: { session }
-      }));
-    }
-  } catch (e) {
-    console.warn('[PWA Init] Supabase getSession warning:', e);
-  }
-
-  // 2. Fallback: Check local storage for session if Supabase client did not resolve it yet
-  if (!currentUser) {
-    try {
-      for (let i = 0; i < localStorage.length; i++) {
-        const key = localStorage.key(i);
-        if (key && (key.includes('supabase') || key.includes('auth-token') || key.includes('tcg_user_session'))) {
-          const val = localStorage.getItem(key);
-          if (val) {
-            const parsed = JSON.parse(val);
-            if (parsed && parsed.user && parsed.user.id) {
-              const exp = parsed.expires_at || (parsed.access_token ? decodeJWT(parsed.access_token)?.exp : null);
-              const nowSec = Math.floor(Date.now() / 1000);
-              if (!exp || exp > nowSec) {
-                currentUser = parsed.user;
-                if (parsed.access_token) {
-                  document.dispatchEvent(new CustomEvent('TCG_TRACKER_SYNC_SESSION', {
-                    detail: { session: parsed }
-                  }));
-                }
-                break;
-              } else {
-                localStorage.removeItem(key);
-              }
-            }
-          }
-        }
-      }
-    } catch (e) {}
-  }
-
-  // Handle OAuth redirect token fragment from Google
+  // 1. Handle OAuth redirect token fragment from Google FIRST (before reading any older localStorage session)
+  let handledOAuthRedirect = false;
   if (window.location.hash.includes('access_token=')) {
     try {
       const hashString = window.location.hash.startsWith('#') ? window.location.hash.slice(1) : window.location.hash;
@@ -1068,7 +1077,7 @@ async function init() {
             access_token: accessToken,
             refresh_token: refreshToken || '',
             user: currentUser,
-            expires_at: Math.floor(Date.now() / 1000) + 3600 * 24 * 30
+            expires_at: payload.exp || (Math.floor(Date.now() / 1000) + 3600)
           };
 
           try {
@@ -1076,24 +1085,95 @@ async function init() {
             localStorage.setItem('tcg_user_session', JSON.stringify(sessionObj));
           } catch (e) {}
 
+          // Hydrate supabase-js client session so authenticated DB writes and auto-refresh work reliably
+          if (refreshToken) {
+            try {
+              const setSessionPromise = supabase.auth.setSession({
+                access_token: accessToken,
+                refresh_token: refreshToken
+              });
+              const timeoutPromise = new Promise((resolve) => setTimeout(() => resolve(null), 2500));
+              const res = await Promise.race([setSessionPromise, timeoutPromise]);
+              if (res?.data?.session?.user) {
+                currentUser = res.data.session.user;
+              }
+            } catch (setSessErr) {
+              console.warn('[PWA Init] setSession warning:', setSessErr);
+            }
+          }
+
           window.history.replaceState(null, '', window.location.pathname + '#/watchlist');
-          
+
           document.dispatchEvent(new CustomEvent('TCG_TRACKER_SYNC_SESSION', {
             detail: { session: sessionObj }
           }));
 
-          if (window.location.href.includes('from=extension')) {
-            showToast('Erfolgreich in der Extension angemeldet! Du kannst diesen Tab schließen.');
-          }
-
-          loadCachedUserData(currentUser.id);
-          navigate('/watchlist', false);
-          return;
+          handledOAuthRedirect = true;
         }
       }
     } catch (e) {
       console.warn('Manual OAuth token extraction warning:', e);
     }
+  }
+
+  // 2. Verify active Supabase auth session (triggers token auto-refresh if expiring)
+  if (!handledOAuthRedirect) {
+    try {
+      const sessionPromise = supabase.auth.getSession();
+      const timeoutPromise = new Promise((resolve) => setTimeout(() => resolve({ data: { session: null } }), 2500));
+      const { data: { session } } = await Promise.race([sessionPromise, timeoutPromise]);
+      if (session && session.user) {
+        currentUser = session.user;
+        document.dispatchEvent(new CustomEvent('TCG_TRACKER_SYNC_SESSION', {
+          detail: { session }
+        }));
+      }
+    } catch (e) {
+      console.warn('[PWA Init] Supabase getSession warning:', e);
+    }
+  }
+
+  // 3. Fallback: Check local storage for session if Supabase client did not resolve it yet
+  if (!currentUser) {
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (key && (key.includes('supabase') || key.includes('auth-token') || key.includes('tcg_user_session'))) {
+          const val = localStorage.getItem(key);
+          if (val) {
+            const parsed = JSON.parse(val);
+            if (parsed && parsed.user && parsed.user.id) {
+              const jwtExp = parsed.access_token ? decodeJWT(parsed.access_token)?.exp : null;
+              const exp = jwtExp || parsed.expires_at;
+              const nowSec = Math.floor(Date.now() / 1000);
+              if (!exp || exp > nowSec || parsed.refresh_token) {
+                currentUser = parsed.user;
+                if (parsed.access_token && parsed.refresh_token) {
+                  supabase.auth.setSession({
+                    access_token: parsed.access_token,
+                    refresh_token: parsed.refresh_token
+                  }).then(({ data }) => {
+                    if (data?.session?.user) {
+                      currentUser = data.session.user;
+                      document.dispatchEvent(new CustomEvent('TCG_TRACKER_SYNC_SESSION', {
+                        detail: { session: data.session }
+                      }));
+                    }
+                  }).catch(() => {});
+                } else if (parsed.access_token) {
+                  document.dispatchEvent(new CustomEvent('TCG_TRACKER_SYNC_SESSION', {
+                    detail: { session: parsed }
+                  }));
+                }
+                break;
+              } else {
+                localStorage.removeItem(key);
+              }
+            }
+          }
+        }
+      }
+    } catch (e) {}
   }
 
   // Clean hash fragment if returning from OAuth with error or provider token
@@ -1111,10 +1191,17 @@ async function init() {
     }
   });
 
-  // Auto-refresh collection & watchlist when returning to tab (e.g. after saving on Cardmarket)
+  // Auto-refresh collection, watchlist, and stream overlay when returning to tab
   const refreshDashboardOnFocus = () => {
     if (document.visibilityState === 'hidden') return;
-    if (!currentUser || currentView !== 'dashboard' || isBackgroundFetching) return;
+    if (!currentUser || currentView !== 'dashboard') return;
+
+    if (activeDashboardTab === 'stream-overlay') {
+      pullLatestStreamQueueFromCloud({ metaOnly: false });
+      return;
+    }
+
+    if (isBackgroundFetching) return;
     if (Date.now() - lastDataFetchTime < 3000) return;
 
     isBackgroundFetching = true;
@@ -1388,15 +1475,21 @@ async function fetchMarkedCards() {
       }
     } catch (fErr) {}
     
-    // Purge legacy stream queue items from database so they never clutter the watchlist
+    // Purge legacy per-card STREAM_* rows ONLY (NEVER delete '__STREAM_QUEUE__' cloud sync record!)
     try {
-      supabase
-        .from('marked_cards')
-        .delete()
-        .eq('user_id', currentUser.id)
-        .or('tcg.eq.StreamQueue,card_id.ilike.STREAM_%')
-        .then(() => {})
-        .catch(err => console.warn('Purge stream queue warning:', err?.message || err));
+      const hasLegacyStreamRows = (listData || []).some(
+        (item) => item.card_id && item.card_id.startsWith('STREAM_')
+      );
+      if (hasLegacyStreamRows) {
+        supabase
+          .from('marked_cards')
+          .delete()
+          .eq('user_id', currentUser.id)
+          .ilike('card_id', 'STREAM_%')
+          .neq('card_id', '__STREAM_QUEUE__')
+          .then(() => {})
+          .catch(err => console.warn('Purge legacy stream rows warning:', err?.message || err));
+      }
     } catch (purgeErr) {}
 
 
@@ -1545,7 +1638,7 @@ async function navigate(path, pushState = true) {
 
     if (!currentUser) {
       try {
-        const rawStored = localStorage.getItem('sb-api-supabase-auth-token');
+        const rawStored = localStorage.getItem('tcg_user_session') || localStorage.getItem('sb-api-supabase-auth-token');
         if (rawStored) {
           const parsedStored = JSON.parse(rawStored);
           if (parsedStored && parsedStored.user && parsedStored.user.id) {
@@ -1580,9 +1673,12 @@ async function navigate(path, pushState = true) {
       lastOriginScreen = 'watchlist';
     }
     
-    if (pathname !== '/stream-overlay' && streamOverlayInstance) {
-      streamOverlayInstance.destroy();
-      streamOverlayInstance = null;
+    if (pathname !== '/stream-overlay') {
+      stopStreamSyncPolling();
+      if (streamOverlayInstance) {
+        streamOverlayInstance.destroy();
+        streamOverlayInstance = null;
+      }
     }
 
     const now = Date.now();
@@ -1644,8 +1740,6 @@ async function navigate(path, pushState = true) {
             renderCollectionTab(tabContentWrapper);
           } else if (activeDashboardTab === 'bulk-scan') {
             renderBulkScanTab(tabContentWrapper);
-          } else if (activeDashboardTab === 'stream-overlay') {
-            renderStreamOverlayTab(tabContentWrapper);
           }
         }
       }).catch(err => {
@@ -1774,7 +1868,7 @@ function renderLogin(container) {
       try {
         for (let i = localStorage.length - 1; i >= 0; i--) {
           const key = localStorage.key(i);
-          if (key && (key.includes('supabase') || key.includes('auth-token'))) {
+          if (key && (key.includes('supabase') || key.includes('auth-token') || key === 'tcg_user_session')) {
             localStorage.removeItem(key);
           }
         }
@@ -1840,6 +1934,7 @@ function showLogoutModal() {
       localStorage.removeItem('sb-api-supabase-auth-token');
       localStorage.removeItem('tcg_user_session');
     } catch (e) {}
+    resetStreamQueueState();
     currentUser = null;
     markedCards = [];
     collectionCards = [];
@@ -1857,6 +1952,7 @@ function showLogoutModal() {
       localStorage.removeItem('sb-api-supabase-auth-token');
       localStorage.removeItem('tcg_user_session');
     } catch (e) {}
+    resetStreamQueueState();
     currentUser = null;
     markedCards = [];
     collectionCards = [];
@@ -4516,11 +4612,12 @@ function renderBulkScanTab(container) {
       await Promise.all(Array.from({ length: Math.min(CONCURRENCY, items.length) }, () => worker()));
       renderResults(bulkScannerInstance.scanItems);
 
-      // If Stream Overlay is currently active, sync updated queue in realtime
+      // If Stream Overlay is currently active, sync updated queue to cloud & connected devices
       if (activeStreamQueue && activeStreamQueue.length > 0) {
-        activeStreamQueue = [...bulkScannerInstance.scanItems];
-        saveCachedUserData(currentUser?.id);
-        await syncStreamQueueToSupabase(activeStreamQueue, streamOverlayInstance?.currentIndex || 0);
+        await pushNewStreamQueue(bulkScannerInstance.scanItems, {
+          index: streamOverlayInstance?.currentIndex ?? activeStreamIndex ?? 0,
+          silentToast: true
+        });
       }
     } catch (e) {
       console.error('Error refreshing DB market data:', e);
@@ -4981,13 +5078,16 @@ function renderBulkScanTab(container) {
       alert('Keine gescannten Karten zum Senden vorhanden.');
       return;
     }
-    activeStreamQueue = [...bulkScannerInstance.scanItems];
+    const origHtml = btnSendOverlay.innerHTML;
+    btnSendOverlay.disabled = true;
+    btnSendOverlay.textContent = 'Wird an Stream gesendet...';
     try {
-      localStorage.setItem('cache_stream_queue', JSON.stringify(activeStreamQueue));
-    } catch(e) {}
-    saveCachedUserData(currentUser?.id);
-    await syncStreamQueueToSupabase(activeStreamQueue, 0);
-    navigate('/stream-overlay');
+      await pushNewStreamQueue(bulkScannerInstance.scanItems, { index: 0 });
+      navigate('/stream-overlay');
+    } finally {
+      btnSendOverlay.disabled = false;
+      btnSendOverlay.innerHTML = origHtml;
+    }
   });
 
   btnSaveColl.addEventListener('click', async () => {
@@ -6099,19 +6199,27 @@ function renderBulkScanTab(container) {
           document.body.removeChild(link);
         });
 
-        cardEl.querySelector('.btn-stream-single-set').addEventListener('click', async () => {
+        cardEl.querySelector('.btn-stream-single-set').addEventListener('click', async (ev) => {
           if (set.cards.length === 0) {
             alert('Dieses Set hat keine Karten.');
             return;
           }
-          activeStreamQueue = [...set.cards];
+          const btn = ev.currentTarget;
+          const origHtml = btn ? btn.innerHTML : '';
+          if (btn) {
+            btn.disabled = true;
+            btn.textContent = 'Wird gesendet...';
+          }
           try {
-            localStorage.setItem('cache_stream_queue', JSON.stringify(activeStreamQueue));
-          } catch (e) {}
-          saveCachedUserData(currentUser?.id);
-          await syncStreamQueueToSupabase(activeStreamQueue, 0);
-          closeModal();
-          navigate('/stream-overlay');
+            await pushNewStreamQueue(set.cards, { index: 0 });
+            closeModal();
+            navigate('/stream-overlay');
+          } finally {
+            if (btn) {
+              btn.disabled = false;
+              btn.innerHTML = origHtml;
+            }
+          }
         });
 
         grid.appendChild(cardEl);
@@ -6285,14 +6393,24 @@ function renderBulkScanTab(container) {
         document.body.removeChild(link);
       });
 
-      container.querySelector('#btn-detail-stream-overlay').addEventListener('click', async () => {
+      container.querySelector('#btn-detail-stream-overlay').addEventListener('click', async (ev) => {
         if (set.cards.length === 0) return;
-        activeStreamQueue = [...set.cards];
-        try { localStorage.setItem('cache_stream_queue', JSON.stringify(activeStreamQueue)); } catch(e) {}
-        saveCachedUserData(currentUser?.id);
-        await syncStreamQueueToSupabase(activeStreamQueue, 0);
-        closeModal();
-        navigate('/stream-overlay');
+        const btn = ev.currentTarget;
+        const origHtml = btn ? btn.innerHTML : '';
+        if (btn) {
+          btn.disabled = true;
+          btn.textContent = 'Wird gesendet...';
+        }
+        try {
+          await pushNewStreamQueue(set.cards, { index: 0 });
+          closeModal();
+          navigate('/stream-overlay');
+        } finally {
+          if (btn) {
+            btn.disabled = false;
+            btn.innerHTML = origHtml;
+          }
+        }
       });
 
       const dndListContainer = container.querySelector('#set-dnd-list-container');
@@ -6529,124 +6647,607 @@ function renderBulkScanTab(container) {
   }
 }
 
-// Realtime WebSocket broadcast & DB fallback for Cross-Device Stream Overlay (Mac <-> iPad)
+// Authoritative Cloud DB + Realtime Sync for Cross-Device Stream Overlay (Mac <-> iPad / other devices)
 let streamChannel = null;
+let streamSyncPollInterval = null;
+let streamSyncWriteChain = Promise.resolve();
+let streamSyncWriteSeq = 0;
+let streamSyncInFlightCount = 0;
+let hasUnsyncedLocalStreamWrite = false;
+let streamPullInFlight = null;
 
-function initStreamRealtimeSync() {
-  if (!currentUser?.id) return;
-  
+function stopStreamSyncPolling() {
+  if (streamSyncPollInterval) {
+    clearInterval(streamSyncPollInterval);
+    streamSyncPollInterval = null;
+  }
   if (streamChannel) {
     try { supabase.removeChannel(streamChannel); } catch (e) {}
+    streamChannel = null;
   }
+}
 
-  streamChannel = supabase.channel(`stream_overlay_${currentUser.id}`);
+function resetStreamQueueState() {
+  stopStreamSyncPolling();
+  activeStreamQueue = [];
+  activeStreamIndex = 0;
+  activeStreamUpdatedAt = 0;
+  activeStreamRevisionId = null;
+  activeStreamCloudCreatedAt = null;
+  hasUnsyncedLocalStreamWrite = false;
+  if (streamOverlayInstance) {
+    streamOverlayInstance.destroy();
+    streamOverlayInstance = null;
+  }
+}
 
-  streamChannel
-    .on('broadcast', { event: 'queue_update' }, (payload) => {
-      console.log('[Stream Realtime] Received queue_update broadcast:', payload);
-      if (payload && payload.payload) {
-        const { queue, index } = payload.payload;
-        if (queue && Array.isArray(queue)) {
-          activeStreamQueue = queue;
-          if (streamOverlayInstance) {
-            streamOverlayInstance.queue = queue;
-            streamOverlayInstance.currentIndex = index || 0;
-            streamOverlayInstance.render();
+function sanitizeStreamQueueItem(item) {
+  if (!item || typeof item !== 'object') return item;
+  const safeImg = (val) => {
+    if (!val || typeof val !== 'string') return null;
+    // Never ship giant inline base64 data URIs inside the cross-device JSON payload
+    if (val.startsWith('data:') && val.length > 32000) return null;
+    return val;
+  };
+  const compactWhatnot = item.whatnot ? {
+    titel: item.whatnot.titel || '',
+    beschreibung: item.whatnot.beschreibung || '',
+    unterkategorie: item.whatnot.unterkategorie || '',
+    zustand: item.whatnot.zustand || '',
+    preis: item.whatnot.preis ?? '',
+    artikelnummer: item.whatnot.artikelnummer || ''
+  } : undefined;
+
+  const compactCardDetails = item.cardDetails ? {
+    cardmarket_url: item.cardDetails.cardmarket_url || null,
+    image_url: safeImg(item.cardDetails.image_url),
+    set_name: item.cardDetails.set_name || null,
+    expansion: item.cardDetails.expansion || null,
+    name_de: item.cardDetails.name_de || null,
+    name: item.cardDetails.name || null
+  } : null;
+
+  return {
+    id: item.id,
+    index: item.index,
+    originalIndex: item.originalIndex,
+    rawCode: item.rawCode || '',
+    rawName: item.rawName || '',
+    rawSet: item.rawSet || '',
+    nameDe: item.nameDe || '',
+    setNameDe: item.setNameDe || '',
+    nameEn: item.nameEn || '',
+    variant: item.variant || null,
+    setCardCode: item.setCardCode || null,
+    fullVariantSlug: item.fullVariantSlug || null,
+    rawFile: item.rawFile || '',
+    rawCondition: item.rawCondition || 'NM',
+    rawLanguage: item.rawLanguage || 'EN',
+    rawLocation: item.rawLocation || 'DE',
+    rawPrice: item.rawPrice ?? null,
+    quantity: item.quantity ?? 1,
+    tcg: item.tcg || 'Pokemon',
+    detectedTcg: item.detectedTcg || item.tcg || 'Pokemon',
+    detectedCode: item.detectedCode || null,
+    detectedName: item.detectedName || '',
+    status: item.status || 'matched',
+    lastPrice: item.lastPrice ?? null,
+    isManualPrice: Boolean(item.isManualPrice),
+    lastCheckDate: item.lastCheckDate || null,
+    lastCheckRelative: item.lastCheckRelative || null,
+    filterInfo: item.filterInfo || null,
+    imageUrl: safeImg(item.imageUrl),
+    tcgplayerPrice: item.tcgplayerPrice ?? null,
+    tcgplayerMarketPrice: item.tcgplayerMarketPrice ?? null,
+    tcgplayerLowPrice: item.tcgplayerLowPrice ?? null,
+    tcgplayerUrl: item.tcgplayerUrl || null,
+    isSold: Boolean(item.isSold),
+    soldPrice: item.soldPrice ?? null,
+    soldAt: item.soldAt || null,
+    cardDetails: compactCardDetails,
+    ...(compactWhatnot ? { whatnot: compactWhatnot } : {})
+  };
+}
+
+async function getStreamSyncAuthTokens() {
+  const tokens = [];
+  const nowSec = Math.floor(Date.now() / 1000);
+
+  // 1. Prefer live Supabase client session JWT (auto-refreshed)
+  try {
+    const sessionPromise = supabase.auth.getSession();
+    const timeoutPromise = new Promise((resolve) => setTimeout(() => resolve({ data: { session: null } }), 1500));
+    const { data: { session } } = await Promise.race([sessionPromise, timeoutPromise]);
+    if (session?.access_token) {
+      const exp = decodeJWT(session.access_token)?.exp || session.expires_at;
+      if (!exp || exp > nowSec + 15) {
+        tokens.push(session.access_token);
+      }
+    }
+  } catch (e) {}
+
+  // 2. Fallback to stored OAuth JWT if still valid
+  if (tokens.length === 0) {
+    try {
+      const raw = localStorage.getItem('tcg_user_session') || localStorage.getItem('sb-api-supabase-auth-token');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed?.access_token) {
+          const exp = decodeJWT(parsed.access_token)?.exp;
+          if (!exp || exp > nowSec + 15) {
+            tokens.push(parsed.access_token);
           }
         }
       }
-    })
-    .on('broadcast', { event: 'request_queue' }, () => {
-      console.log('[Stream Realtime] Received request_queue broadcast');
-      if (activeStreamQueue && activeStreamQueue.length > 0) {
-        broadcastStreamQueue(activeStreamQueue, streamOverlayInstance?.currentIndex || 0);
-      }
-    })
-    .subscribe((status) => {
-      if (status === 'SUBSCRIBED') {
-        console.log('[Stream Realtime] Subscribed to stream_overlay channel');
-        streamChannel.send({
-          type: 'broadcast',
-          event: 'request_queue',
-          payload: {}
-        });
-      }
-    });
+    } catch (e) {}
+  }
+
+  // 3. Always include ANON key as fallback (matches fetchMarkedCards / manual-prices pattern)
+  if (!tokens.includes(SUPABASE_ANON_KEY)) {
+    tokens.push(SUPABASE_ANON_KEY);
+  }
+  return tokens;
 }
 
-function broadcastStreamQueue(queue, currentIndex = 0) {
+async function streamRestFetch(url, options = {}) {
+  const tokens = await getStreamSyncAuthTokens();
+  let lastResp = null;
+
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i];
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), options.timeoutMs || 10000);
+    try {
+      const resp = await fetch(url, {
+        method: options.method || 'GET',
+        cache: 'no-store',
+        credentials: 'omit',
+        signal: controller.signal,
+        headers: {
+          'apikey': SUPABASE_ANON_KEY,
+          'Authorization': `Bearer ${token}`,
+          'Cache-Control': 'no-cache, no-store, must-revalidate',
+          'Pragma': 'no-cache',
+          ...(options.headers || {})
+        },
+        ...(options.body !== undefined ? { body: options.body } : {})
+      });
+      clearTimeout(timeoutId);
+      lastResp = resp;
+      if (resp.ok) return resp;
+      // Retry with fallback token only on auth rejection (401/403)
+      if ((resp.status === 401 || resp.status === 403) && i < tokens.length - 1) {
+        continue;
+      }
+      return resp;
+    } catch (err) {
+      clearTimeout(timeoutId);
+      if (i === tokens.length - 1) throw err;
+    }
+  }
+  return lastResp;
+}
+
+function initStreamRealtimeSync() {
+  if (!currentUser?.id) return;
+
+  if (streamChannel) {
+    try { supabase.removeChannel(streamChannel); } catch (e) {}
+    streamChannel = null;
+  }
+
+  try {
+    streamChannel = supabase.channel(`stream_overlay_${currentUser.id}`);
+
+    streamChannel
+      .on('broadcast', { event: 'queue_ping' }, (msg) => {
+        const meta = msg?.payload;
+        if (!meta || meta.clientId === STREAM_CLIENT_ID) return;
+        if (meta.revisionId && meta.revisionId === activeStreamRevisionId) return;
+        pullLatestStreamQueueFromCloud({ metaOnly: false });
+      })
+      .on('broadcast', { event: 'queue_update' }, (msg) => {
+        const data = msg?.payload;
+        if (!data || data.clientId === STREAM_CLIENT_ID) return;
+        if (!Array.isArray(data.queue) || data.queue.length === 0) return;
+
+        const incomingTs = Number(data.timestamp) || 0;
+        const incomingRev = data.revisionId || null;
+        if (incomingRev && incomingRev === activeStreamRevisionId) return;
+        if (incomingTs > 0 && activeStreamUpdatedAt > 0 && incomingTs < activeStreamUpdatedAt) return;
+
+        applyIncomingStreamQueue({
+          queue: data.queue,
+          index: Number.isFinite(data.index) ? data.index : 0,
+          timestamp: incomingTs || Date.now(),
+          revisionId: incomingRev,
+          createdAt: data.createdAt || null
+        });
+      })
+      .subscribe((status) => {
+        if (status === 'SUBSCRIBED') {
+          console.log('[Stream Realtime] Subscribed to stream_overlay channel');
+        }
+      });
+  } catch (e) {
+    console.warn('[Stream Realtime] Channel setup warning:', e);
+  }
+}
+
+function broadcastStreamQueue(queue, currentIndex = 0, meta = {}) {
   if (!streamChannel || !currentUser?.id) return;
-  streamChannel.send({
-    type: 'broadcast',
-    event: 'queue_update',
-    payload: { queue, index: currentIndex, timestamp: Date.now() }
-  });
+  try {
+    const pingPayload = {
+      clientId: STREAM_CLIENT_ID,
+      timestamp: meta.timestamp || activeStreamUpdatedAt || Date.now(),
+      revisionId: meta.revisionId || activeStreamRevisionId,
+      createdAt: meta.createdAt || activeStreamCloudCreatedAt || null,
+      count: Array.isArray(queue) ? queue.length : 0
+    };
+
+    // Always send tiny ping first (never hits WebSocket payload limits)
+    streamChannel.send({
+      type: 'broadcast',
+      event: 'queue_ping',
+      payload: pingPayload
+    });
+
+    // Also broadcast inline payload if compact enough for WebSocket frame limits (< 80 KB)
+    const serialized = JSON.stringify({
+      ...pingPayload,
+      queue,
+      index: currentIndex
+    });
+    if (serialized.length < 80000) {
+      streamChannel.send({
+        type: 'broadcast',
+        event: 'queue_update',
+        payload: {
+          ...pingPayload,
+          queue,
+          index: currentIndex
+        }
+      });
+    }
+  } catch (e) {}
+}
+
+function applyIncomingStreamQueue(synced) {
+  if (!synced || !Array.isArray(synced.queue)) return;
+
+  activeStreamQueue = synced.queue;
+  activeStreamIndex = Number.isFinite(synced.index) ? synced.index : 0;
+  activeStreamUpdatedAt = Number.isFinite(synced.timestamp) && synced.timestamp > 0 ? synced.timestamp : Date.now();
+  activeStreamRevisionId = synced.revisionId || activeStreamRevisionId;
+  if (synced.createdAt) {
+    activeStreamCloudCreatedAt = synced.createdAt;
+  }
+  hasUnsyncedLocalStreamWrite = false;
+
+  saveCachedStreamQueue(currentUser?.id);
+
+  if (streamOverlayInstance) {
+    // silent: true is CRITICAL so loading remote/cached data NEVER writes back to Supabase!
+    streamOverlayInstance.loadQueue(activeStreamQueue, {
+      index: activeStreamIndex,
+      silent: true
+    });
+    streamOverlayInstance.setSyncStatus('synced', 'Synced');
+  }
 }
 
 async function syncStreamQueueToSupabase(queue, currentIndex = 0) {
-  if (!currentUser?.id) return;
+  if (!currentUser?.id) return { ok: false, error: 'Not logged in' };
 
-  // 1. Broadcast update to all connected devices in realtime via WebSockets
-  broadcastStreamQueue(queue, currentIndex);
+  const sanitizedQueue = Array.isArray(queue) ? queue.map(sanitizeStreamQueueItem) : [];
+  const safeIndex = Math.max(0, Math.min(Number.isFinite(currentIndex) ? currentIndex : 0, sanitizedQueue.length));
+  const nowTs = Math.max(Date.now(), activeStreamUpdatedAt + 1);
+  const revisionId = `${nowTs}_${Math.random().toString(36).slice(2, 8)}`;
+  const createdAtIso = new Date(nowTs).toISOString();
 
-  // 2. Persist to marked_cards table for fallback if another device connects later
-  try {
-    const payload = JSON.stringify({ queue, index: currentIndex, timestamp: Date.now() });
+  // Immediately update local authoritative state & per-user localStorage
+  activeStreamQueue = sanitizedQueue;
+  activeStreamIndex = safeIndex;
+  activeStreamUpdatedAt = nowTs;
+  activeStreamRevisionId = revisionId;
+  hasUnsyncedLocalStreamWrite = true;
+  saveCachedStreamQueue(currentUser.id);
 
-    await supabase
-      .from('marked_cards')
-      .delete()
-      .eq('user_id', currentUser.id)
-      .eq('card_id', '__STREAM_QUEUE__');
+  const mySeq = ++streamSyncWriteSeq;
+  streamSyncInFlightCount++;
+  streamOverlayInstance?.setSyncStatus('syncing', 'Sync...');
 
-    if (queue && queue.length > 0) {
-      await supabase
-        .from('marked_cards')
-        .insert([{
-          user_id: currentUser.id,
-          card_id: '__STREAM_QUEUE__',
-          tcg: 'StreamQueue',
-          comment: payload,
-          created_at: new Date().toISOString()
-        }]);
+  const userIdSnapshot = currentUser.id;
+  const payloadObj = {
+    queue: sanitizedQueue,
+    index: safeIndex,
+    timestamp: nowTs,
+    revisionId,
+    clientId: STREAM_CLIENT_ID
+  };
+  const payloadStr = JSON.stringify(payloadObj);
+
+  const runSerializedWrite = async () => {
+    try {
+      // Skip obsolete intermediate writes if a newer local change was already queued
+      if (mySeq < streamSyncWriteSeq) {
+        return { ok: true, skipped: true };
+      }
+
+      const encUserId = encodeURIComponent(userIdSnapshot);
+      const encQueueId = encodeURIComponent('__STREAM_QUEUE__');
+      const baseUrl = `${SUPABASE_URL}/rest/v1/marked_cards`;
+
+      // 1. Check existing __STREAM_QUEUE__ rows for this user
+      const checkResp = await streamRestFetch(
+        `${baseUrl}?select=id&user_id=eq.${encUserId}&card_id=eq.${encQueueId}&order=created_at.desc`
+      );
+      if (!checkResp || !checkResp.ok) {
+        const errText = checkResp ? await checkResp.text().catch(() => '') : 'No response';
+        throw new Error(`Stream sync lookup failed (${checkResp?.status || 'net'}): ${errText}`);
+      }
+      const existingRows = await checkResp.json();
+
+      if (sanitizedQueue.length === 0) {
+        if (Array.isArray(existingRows) && existingRows.length > 0) {
+          const delResp = await streamRestFetch(
+            `${baseUrl}?user_id=eq.${encUserId}&card_id=eq.${encQueueId}`,
+            { method: 'DELETE' }
+          );
+          if (!delResp || !delResp.ok) {
+            throw new Error(`Stream queue delete failed (${delResp?.status || 'net'})`);
+          }
+        }
+      } else if (Array.isArray(existingRows) && existingRows.length > 0 && existingRows[0]?.id !== undefined) {
+        // 2a. Atomic in-place PATCH on the newest row (zero empty-row window for other devices!)
+        const primaryId = existingRows[0].id;
+        const patchResp = await streamRestFetch(
+          `${baseUrl}?id=eq.${encodeURIComponent(primaryId)}`,
+          {
+            method: 'PATCH',
+            headers: {
+              'Content-Type': 'application/json',
+              'Prefer': 'return=minimal'
+            },
+            body: JSON.stringify({
+              tcg: 'StreamQueue',
+              comment: payloadStr,
+              created_at: createdAtIso
+            })
+          }
+        );
+        if (!patchResp || !patchResp.ok) {
+          const errText = patchResp ? await patchResp.text().catch(() => '') : 'No response';
+          throw new Error(`Stream queue update failed (${patchResp?.status || 'net'}): ${errText}`);
+        }
+
+        // Clean up any duplicate rows if they existed from older versions
+        if (existingRows.length > 1) {
+          const dupIds = existingRows.slice(1).map((r) => r.id).filter((id) => id !== undefined && id !== null);
+          if (dupIds.length > 0) {
+            await streamRestFetch(
+              `${baseUrl}?id=in.(${dupIds.map((id) => encodeURIComponent(id)).join(',')})`,
+              { method: 'DELETE' }
+            ).catch(() => {});
+          }
+        }
+      } else {
+        // 2b. No row yet -> INSERT new row
+        const insertResp = await streamRestFetch(baseUrl, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Prefer': 'return=minimal'
+          },
+          body: JSON.stringify([{
+            user_id: userIdSnapshot,
+            card_id: '__STREAM_QUEUE__',
+            tcg: 'StreamQueue',
+            comment: payloadStr,
+            created_at: createdAtIso
+          }])
+        });
+        if (!insertResp || !insertResp.ok) {
+          const errText = insertResp ? await insertResp.text().catch(() => '') : 'No response';
+          throw new Error(`Stream queue insert failed (${insertResp?.status || 'net'}): ${errText}`);
+        }
+      }
+
+      // Mark cloud revision synced ONLY if this is still the latest write
+      if (mySeq === streamSyncWriteSeq) {
+        activeStreamCloudCreatedAt = createdAtIso;
+        hasUnsyncedLocalStreamWrite = false;
+        saveCachedStreamQueue(userIdSnapshot);
+        streamOverlayInstance?.setSyncStatus('synced', 'Synced');
+      }
+
+      // Broadcast realtime notification AFTER DB persistence succeeded so remote pull always sees fresh data
+      broadcastStreamQueue(sanitizedQueue, safeIndex, {
+        timestamp: nowTs,
+        revisionId,
+        createdAt: createdAtIso
+      });
+
+      return { ok: true, timestamp: nowTs, revisionId, createdAt: createdAtIso };
+    } catch (e) {
+      console.error('[Stream Sync] Failed to persist stream queue to Supabase:', e);
+      if (mySeq === streamSyncWriteSeq) {
+        streamOverlayInstance?.setSyncStatus('error', 'Retry Sync');
+      }
+      return { ok: false, error: e?.message || String(e) };
+    } finally {
+      streamSyncInFlightCount = Math.max(0, streamSyncInFlightCount - 1);
     }
-  } catch (e) {
-    console.warn('Cross-device stream sync warning:', e);
-  }
+  };
+
+  const resultPromise = streamSyncWriteChain.then(runSerializedWrite, runSerializedWrite);
+  streamSyncWriteChain = resultPromise.then(() => {}, () => {});
+  return resultPromise;
 }
 
-async function fetchStreamQueueFromSupabase() {
+async function pushNewStreamQueue(items, options = {}) {
+  const { index = 0, silentToast = false } = options || {};
+  const list = Array.isArray(items) ? [...items] : [];
+  if (list.length === 0) return { ok: false, error: 'Empty queue' };
+
+  if (!currentUser?.id) {
+    activeStreamQueue = list.map(sanitizeStreamQueueItem);
+    activeStreamIndex = index;
+    activeStreamUpdatedAt = Date.now();
+    return { ok: false, error: 'Not logged in' };
+  }
+
+  const res = await syncStreamQueueToSupabase(list, index);
+  if (!silentToast) {
+    if (res?.ok) {
+      showToast(`${list.length} Karten erfolgreich an Stream Overlay synchronisiert!`);
+    } else {
+      showToast('Lokal geladen – Cloud-Sync fehlgeschlagen, bitte im Overlay erneut synchronisieren.', 'error');
+    }
+  }
+  return res;
+}
+
+async function fetchStreamQueueFromSupabase({ metaOnly = false } = {}) {
   if (!currentUser?.id) return null;
   try {
+    const encUserId = encodeURIComponent(currentUser.id);
     const encQueueId = encodeURIComponent('__STREAM_QUEUE__');
-    const url = `${SUPABASE_URL}/rest/v1/marked_cards?select=comment&user_id=eq.${encodeURIComponent(currentUser.id)}&card_id=eq.${encQueueId}&order=created_at.desc&limit=1`;
-    const resp = await fetch(url, {
-      headers: {
-        'apikey': SUPABASE_ANON_KEY,
-        'Authorization': `Bearer ${SUPABASE_ANON_KEY}`
-      },
-      credentials: 'omit'
-    });
+    const selectCols = metaOnly ? 'id,created_at' : 'id,comment,created_at';
+    const url = `${SUPABASE_URL}/rest/v1/marked_cards?select=${selectCols}&user_id=eq.${encUserId}&card_id=eq.${encQueueId}&order=created_at.desc&limit=1`;
 
-    if (resp.ok) {
-      const data = await resp.json();
-      if (data && data.length > 0 && data[0].comment) {
-        try {
-          const parsed = JSON.parse(data[0].comment);
-          if (parsed && parsed.queue && parsed.queue.length > 0) {
-            return { queue: parsed.queue, index: parsed.index || 0 };
-          }
-        } catch (err) {}
+    const resp = await streamRestFetch(url);
+    if (!resp || !resp.ok) return null;
+
+    const data = await resp.json();
+    if (!Array.isArray(data) || data.length === 0) {
+      return { empty: true };
+    }
+
+    const row = data[0];
+    if (metaOnly) {
+      return {
+        metaOnly: true,
+        id: row.id,
+        createdAt: row.created_at || null
+      };
+    }
+
+    if (row.comment) {
+      try {
+        const parsed = JSON.parse(row.comment);
+        if (parsed && Array.isArray(parsed.queue) && parsed.queue.length > 0) {
+          const fallbackTs = row.created_at ? Date.parse(row.created_at) : 0;
+          return {
+            queue: parsed.queue,
+            index: Number.isFinite(parsed.index) ? parsed.index : 0,
+            timestamp: Number.isFinite(parsed.timestamp) && parsed.timestamp > 0 ? parsed.timestamp : (fallbackTs || Date.now()),
+            revisionId: parsed.revisionId || null,
+            createdAt: row.created_at || null
+          };
+        }
+      } catch (err) {
+        console.warn('[Stream Sync] Failed to parse cloud queue JSON:', err);
       }
     }
+    return { empty: true };
   } catch (e) {
-    console.warn('Error fetching cross-device stream queue:', e);
+    console.warn('[Stream Sync] Error fetching cross-device stream queue:', e);
+    return null;
   }
-  return null;
 }
 
-// Stream Overlay Tab Renderer with Realtime Sync
+async function pullLatestStreamQueueFromCloud({ metaOnly = false, force = false } = {}) {
+  if (!currentUser?.id) return false;
+  if (!force && streamSyncInFlightCount > 0) return false;
+  if (streamPullInFlight) return streamPullInFlight;
+
+  streamPullInFlight = (async () => {
+    try {
+      if (force) {
+        streamOverlayInstance?.setSyncStatus('syncing', 'Sync...');
+      }
+
+      // Lightweight metadata check for background polling (~80 bytes)
+      if (metaOnly && !force && activeStreamCloudCreatedAt) {
+        const meta = await fetchStreamQueueFromSupabase({ metaOnly: true });
+        if (!meta || meta.empty) return false;
+        if (meta.createdAt && meta.createdAt === activeStreamCloudCreatedAt) {
+          return false;
+        }
+      }
+
+      const synced = await fetchStreamQueueFromSupabase({ metaOnly: false });
+      if (!synced) {
+        if (force) {
+          streamOverlayInstance?.setSyncStatus('error', 'Retry Sync');
+          showToast('Cloud-Sync fehlgeschlagen. Bitte Verbindung prüfen.', 'error');
+        }
+        return false;
+      }
+
+      if (synced.empty || !synced.queue || synced.queue.length === 0) {
+        if (force) {
+          streamOverlayInstance?.setSyncStatus('synced', 'Synced');
+          showToast('Keine neuere Stream-Queue in der Cloud gefunden.');
+        }
+        return false;
+      }
+
+      // If this device has an unsaved local edit pending and this isn't a manual force pull,
+      // only accept remote if its timestamp is strictly newer; otherwise retry pushing our local edit.
+      if (hasUnsyncedLocalStreamWrite && !force) {
+        if (synced.timestamp <= activeStreamUpdatedAt) {
+          await syncStreamQueueToSupabase(activeStreamQueue, activeStreamIndex);
+          return false;
+        }
+      }
+
+      const isDifferentRevision = synced.revisionId
+        ? synced.revisionId !== activeStreamRevisionId
+        : (synced.createdAt !== activeStreamCloudCreatedAt || synced.timestamp !== activeStreamUpdatedAt);
+
+      if (force || activeStreamQueue.length === 0 || isDifferentRevision) {
+        applyIncomingStreamQueue(synced);
+        if (force) {
+          showToast(`Neueste CSV aus der Cloud geladen (${synced.queue.length} Karten).`);
+        }
+        return true;
+      }
+
+      // Already up to date
+      if (synced.createdAt && !activeStreamCloudCreatedAt) {
+        activeStreamCloudCreatedAt = synced.createdAt;
+        saveCachedStreamQueue(currentUser.id);
+      }
+      streamOverlayInstance?.setSyncStatus('synced', 'Synced');
+      return false;
+    } finally {
+      streamPullInFlight = null;
+    }
+  })();
+
+  return streamPullInFlight;
+}
+
+function startStreamSyncPolling() {
+  if (streamSyncPollInterval) {
+    clearInterval(streamSyncPollInterval);
+    streamSyncPollInterval = null;
+  }
+  streamSyncPollInterval = setInterval(() => {
+    if (activeDashboardTab !== 'stream-overlay' || currentView !== 'dashboard') {
+      stopStreamSyncPolling();
+      return;
+    }
+    if (document.visibilityState === 'hidden' || !currentUser?.id) return;
+    pullLatestStreamQueueFromCloud({ metaOnly: true });
+  }, 5000);
+}
+
+// Stream Overlay Tab Renderer with Authoritative Cloud Sync + Realtime
 async function renderStreamOverlayTab(container) {
+  stopStreamSyncPolling();
   if (streamOverlayInstance) {
     streamOverlayInstance.destroy();
     streamOverlayInstance = null;
@@ -6661,38 +7262,42 @@ async function renderStreamOverlayTab(container) {
   streamOverlayInstance = new StreamOverlay(wrapper, {
     onChange: (queue, index) => {
       syncStreamQueueToSupabase(queue, index);
+    },
+    onSyncRequest: async () => {
+      await pullLatestStreamQueueFromCloud({ metaOnly: false, force: true });
     }
   });
 
-  // 1. Restore from cache if memory queue is empty
-  if (!activeStreamQueue || activeStreamQueue.length === 0) {
-    try {
-      const cached = localStorage.getItem('cache_stream_queue');
-      if (cached) {
-        activeStreamQueue = JSON.parse(cached) || [];
-      }
-    } catch(e) {}
+  // 1. Restore from per-user cache as an instant preview ONLY if memory queue is empty
+  if ((!activeStreamQueue || activeStreamQueue.length === 0) && currentUser?.id) {
+    const cached = loadCachedStreamQueue(currentUser.id);
+    if (cached && cached.queue.length > 0) {
+      activeStreamQueue = cached.queue;
+      activeStreamIndex = cached.index || 0;
+      activeStreamUpdatedAt = cached.timestamp || 0;
+      activeStreamRevisionId = cached.revisionId || null;
+      activeStreamCloudCreatedAt = cached.cloudCreatedAt || null;
+    }
   }
 
-  // 2. Immediately render queue if available
+  // 2. Immediately render local preview WITHOUT triggering onChange (silent: true!)
   if (activeStreamQueue && activeStreamQueue.length > 0) {
-    streamOverlayInstance.loadQueue(activeStreamQueue);
+    streamOverlayInstance.loadQueue(activeStreamQueue, {
+      index: activeStreamIndex || 0,
+      silent: true
+    });
   } else {
     streamOverlayInstance.render();
   }
 
-  // 3. Initialize WebSockets Realtime Channel
+  // 3. Initialize Realtime channel & lightweight 5s cloud metadata polling
   initStreamRealtimeSync();
+  startStreamSyncPolling();
 
-  // 4. If logged in and queue is still empty, query cloud backup
-  if (currentUser?.id && (!activeStreamQueue || activeStreamQueue.length === 0)) {
-    const synced = await fetchStreamQueueFromSupabase();
-    if (synced && synced.queue && synced.queue.length > 0) {
-      activeStreamQueue = synced.queue;
-      streamOverlayInstance.loadQueue(activeStreamQueue);
-      streamOverlayInstance.currentIndex = synced.index || 0;
-      streamOverlayInstance.render();
-    }
+  // 4. ALWAYS check Supabase cloud for a newer CSV (even if local cache already had an old CSV!)
+  if (currentUser?.id) {
+    streamOverlayInstance.setSyncStatus('syncing', 'Sync...');
+    await pullLatestStreamQueueFromCloud({ metaOnly: false, force: false });
   }
 }
 
