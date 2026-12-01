@@ -6695,6 +6695,7 @@ function sanitizeStreamQueueItem(item) {
     unterkategorie: item.whatnot.unterkategorie || '',
     zustand: item.whatnot.zustand || '',
     preis: item.whatnot.preis ?? '',
+    stueckpreis: item.whatnot.stueckpreis ?? '',
     artikelnummer: item.whatnot.artikelnummer || ''
   } : undefined;
 
@@ -6725,6 +6726,8 @@ function sanitizeStreamQueueItem(item) {
     rawLanguage: item.rawLanguage || 'EN',
     rawLocation: item.rawLocation || 'DE',
     rawPrice: item.rawPrice ?? null,
+    buyInPrice: item.buyInPrice ?? null,
+    buyInSource: item.buyInSource || null,
     quantity: item.quantity ?? 1,
     tcg: item.tcg || 'Pokemon',
     detectedTcg: item.detectedTcg || item.tcg || 'Pokemon',

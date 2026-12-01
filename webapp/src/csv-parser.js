@@ -5,6 +5,7 @@
  */
 
 import { getGermanCardDetails } from './tcg-translations.js';
+import { parseLocalizedNumber } from './whatnot-calculator.js';
 
 export const WHATNOT_COLUMNS = [
   'Kategorie',
@@ -800,6 +801,22 @@ export function normalizeScanData(parsedCSV) {
     const wGefahrgut = row['gefahrgut'] || row['hazmat'] || 'Not Hazmat';
     const wZustand = row['zustand'] || row['condition'] || row['grade'] || 'Near Mint';
     const wStueckpreis = row['stueckpreis'] || row['stückpreis'] || row['cost_per_item'] || row['unit_price'] || '';
+    const wBuyInRaw =
+      row['buy_in_price'] ||
+      row['buy_in'] ||
+      row['buyin'] ||
+      row['buy_price'] ||
+      row['einkaufspreis'] ||
+      row['einkauf'] ||
+      row['ek_preis'] ||
+      row['ek'] ||
+      row['purchase_price'] ||
+      row['cost_per_item'] ||
+      row['cost'] ||
+      wStueckpreis ||
+      '';
+    const parsedBuyIn = parseLocalizedNumber(wBuyInRaw);
+    const buyInPrice = parsedBuyIn !== null && parsedBuyIn > 0 ? Math.round(parsedBuyIn * 100) / 100 : null;
     const wArtikelnummer = row['artikelnummer'] || row['sku'] || row['id'] || '';
 
     // Image URLs (1 to 8)
@@ -905,6 +922,8 @@ export function normalizeScanData(parsedCSV) {
       rawLanguage,
       rawLocation,
       rawPrice: parseFloat(String(wPreis).replace(',', '.')) || null,
+      buyInPrice,
+      buyInSource: buyInPrice !== null ? 'csv' : null,
       quantity: wMenge,
       tcg: detectedTcg,
       detectedCode,

@@ -1,5 +1,18 @@
 import { getGermanCardDetails, formatCardMeta, resolveOverlayNames } from './tcg-translations.js';
 import { extractCardCode, parseCardCodeComponents } from './csv-parser.js';
+import {
+  DEFAULT_WHATNOT_SETTINGS,
+  WHATNOT_PRESETS,
+  loadWhatnotSettings,
+  saveWhatnotSettings,
+  normalizeWhatnotSettings,
+  parseLocalizedNumber,
+  formatEuro,
+  formatPercent,
+  resolveCardBuyInPrice,
+  evaluateWhatnotSale,
+  calculateCardWhatnotMetrics,
+} from './whatnot-calculator.js';
 
 function getGameSlug(item, code = '') {
   const tcg = (item.detectedTcg || item.tcg || '').toLowerCase();
@@ -137,19 +150,19 @@ function renderFilterBadges(filterInfo, rawCond, rawLang) {
   const langFlag = getLanguageFlag(cardLang);
 
   return `
-    <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 8px;">
+    <div class="so-filter-badges-row">
       ${isManualPrice ? `
-        <span style="background: rgba(16, 185, 129, 0.14); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.32); padding: 2px 8px; border-radius: 6px; font-weight: 700; font-size: 0.75rem;" title="Manuell gepflegter & synchronisierter Preis">
+        <span class="so-filter-badge is-manual" title="Manuell gepflegter & synchronisierter Preis">
           Manuell Sync
         </span>
       ` : ''}
-      <span style="background: rgba(255, 255, 255, 0.08); color: #ffffff; border: 1px solid rgba(255, 255, 255, 0.12); padding: 2px 8px; border-radius: 6px; font-weight: 600; font-size: 0.75rem;" title="Zustand">
+      <span class="so-filter-badge is-cond" title="Zustand">
         ${cond}
       </span>
-      <span style="background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.08); padding: 2px 8px; border-radius: 6px; font-size: 0.75rem; color: #a1a1aa; display: inline-flex; align-items: center; gap: 4px;" title="Verkäufer Standort: ${sellerCountry}">
+      <span class="so-filter-badge" title="Verkäufer Standort: ${sellerCountry}">
         ${sellerFlag} ${sellerCountry}
       </span>
-      <span style="background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.08); padding: 2px 8px; border-radius: 6px; font-size: 0.75rem; color: #a1a1aa; display: inline-flex; align-items: center; gap: 4px;" title="Kartensprache: ${cardLang}">
+      <span class="so-filter-badge" title="Kartensprache: ${cardLang}">
         ${langFlag} ${cardLang}
       </span>
     </div>
@@ -183,6 +196,8 @@ export class StreamOverlay {
     this.isListOpen = false;
     this.searchTerm = '';
     this.currentInputPrice = '';
+    this.whatnotSettings = loadWhatnotSettings();
+    this.isEditingBuyIn = false;
     this.syncStatus = 'idle'; // 'idle' | 'syncing' | 'synced' | 'error'
     this.syncStatusText = '';
     this.onProgress = options.onProgress || null;
@@ -224,16 +239,44 @@ export class StreamOverlay {
     const totalRevenue = soldCards.reduce((acc, c) => acc + (Number(c.soldPrice) || 0), 0);
     const avgPrice = soldCount > 0 ? (totalRevenue / soldCount) : 0;
 
+    let totalNetRevenue = 0;
+    let totalBuyInSold = 0;
+    let soldWithBuyInCount = 0;
+    let totalProfitWithBuyIn = 0;
+
+    for (const c of soldCards) {
+      const sp = Number(c.soldPrice) || 0;
+      const buyIn = resolveCardBuyInPrice(c);
+      const evalRes = evaluateWhatnotSale(sp, buyIn, this.whatnotSettings);
+      if (evalRes) {
+        totalNetRevenue += evalRes.netPayout;
+        if (buyIn !== null) {
+          soldWithBuyInCount++;
+          totalBuyInSold += buyIn;
+          totalProfitWithBuyIn += evalRes.profit ?? 0;
+        }
+      }
+    }
+
     return {
       totalCards,
       soldCount,
       totalRevenue,
-      avgPrice
+      avgPrice,
+      totalNetRevenue,
+      totalBuyInSold,
+      soldWithBuyInCount,
+      totalProfitWithBuyIn,
     };
   }
 
   bindKeyboardShortcuts() {
     this.keyListener = (e) => {
+      // Do not intercept shortcuts when native modal dialog is open
+      if (this.container?.querySelector('#so-fees-dialog[open]')) {
+        return;
+      }
+
       // If typing in search input, only handle Escape
       if (document.activeElement?.id === 'so-list-search-inp') {
         if (e.code === 'Escape') {
@@ -242,11 +285,16 @@ export class StreamOverlay {
         return;
       }
 
+      // If typing inside Buy-In input, handle only in that input's listener
+      if (document.activeElement?.id === 'so-buyin-input') {
+        return;
+      }
+
       // If typing inside the price input, allow standard typing & Enter/Escape
       if (document.activeElement?.id === 'so-price-input') {
         if (e.code === 'Escape') {
           document.activeElement.blur();
-        } else if (e.code === 'Enter') {
+        } else if (e.code === 'Enter' && !e.isComposing) {
           e.preventDefault();
           const soldBtn = this.container?.querySelector('#so-sold-btn');
           if (soldBtn) soldBtn.classList.add('sold-animated');
@@ -322,6 +370,7 @@ export class StreamOverlay {
     const safeIndex = Math.max(0, Math.min(Number.isFinite(index) ? index : 0, this.queue.length));
     this.currentIndex = safeIndex;
     this.isListOpen = false;
+    this.isEditingBuyIn = false;
     this.searchTerm = '';
     const activeCard = this.queue[this.currentIndex];
     this.currentInputPrice = (activeCard && activeCard.soldPrice != null) ? String(activeCard.soldPrice).replace('.', ',') : '';
@@ -333,10 +382,101 @@ export class StreamOverlay {
     if (index < 0 || index >= this.queue.length) return;
     this.currentIndex = index;
     this.isListOpen = false;
+    this.isEditingBuyIn = false;
     const targetCard = this.queue[this.currentIndex];
     this.currentInputPrice = (targetCard && targetCard.soldPrice != null) ? String(targetCard.soldPrice).replace('.', ',') : '';
     this.render();
     if (this.onChange) this.onChange(this.queue, this.currentIndex);
+  }
+
+  startEditBuyIn() {
+    if (this.currentIndex >= this.queue.length) return;
+    this.isEditingBuyIn = true;
+    this.render();
+    const buyInInput = this.container?.querySelector('#so-buyin-input');
+    if (buyInInput) {
+      buyInInput.focus();
+      buyInInput.select();
+    }
+  }
+
+  saveBuyInInput(rawValue) {
+    if (this.currentIndex >= this.queue.length) return;
+    const currentCard = this.queue[this.currentIndex];
+    const parsed = parseLocalizedNumber(rawValue);
+
+    if (parsed !== null && parsed > 0) {
+      currentCard.buyInPrice = Math.round(parsed * 100) / 100;
+      currentCard.buyInSource = 'manual';
+    } else {
+      currentCard.buyInPrice = null;
+      currentCard.buyInSource = null;
+      if (currentCard.whatnot && currentCard.whatnot.stueckpreis) {
+        currentCard.whatnot.stueckpreis = '';
+      }
+    }
+
+    this.isEditingBuyIn = false;
+    this.render();
+    if (this.onChange) this.onChange(this.queue, this.currentIndex);
+  }
+
+  cancelEditBuyIn() {
+    this.isEditingBuyIn = false;
+    this.render();
+  }
+
+  openFeesDialog() {
+    const dialog = this.container?.querySelector('#so-fees-dialog');
+    if (dialog && typeof dialog.showModal === 'function' && !dialog.open) {
+      dialog.showModal();
+      this.updateFeesDialogPreview(dialog);
+    }
+  }
+
+  getActivePreviewPrice(card) {
+    if (this.currentInputPrice && this.currentInputPrice.trim() !== '') {
+      const parsed = parseLocalizedNumber(this.currentInputPrice);
+      if (parsed !== null && parsed >= 0) {
+        return { price: parsed, isTyped: true };
+      }
+    }
+    if (card && typeof card.lastPrice === 'number' && card.lastPrice > 0) {
+      return { price: card.lastPrice, isTyped: false };
+    }
+    return { price: null, isTyped: false };
+  }
+
+  renderLivePayoutBarHtml(card) {
+    if (!card) return '';
+    const metrics = calculateCardWhatnotMetrics(card, this.whatnotSettings);
+    const { price, isTyped } = this.getActivePreviewPrice(card);
+    if (price === null) {
+      return `<span class="so-payout-muted">Gib einen Verkaufspreis ein für die Live-Netto-Berechnung</span>`;
+    }
+
+    const evalRes = evaluateWhatnotSale(price, metrics.buyInPrice, this.whatnotSettings);
+    if (!evalRes) return '';
+
+    const netStr = formatEuro(evalRes.netPayout);
+    const isBelowMin = metrics.minWhatnotPrice !== null && price + 1e-9 < metrics.minWhatnotPrice;
+
+    let profitBadge = '';
+    if (metrics.buyInPrice !== null && evalRes.profit !== null) {
+      const sign = evalRes.profit >= 0 ? '+' : '−';
+      const profitCls = evalRes.profit >= 0 ? 'is-positive' : 'is-negative';
+      profitBadge = `<span class="so-payout-pill ${profitCls}">Gewinn ${sign}${formatEuro(Math.abs(evalRes.profit))}</span>`;
+    } else if (isBelowMin) {
+      profitBadge = `<span class="so-payout-pill is-warn">Unter Min. (${formatEuro(metrics.minWhatnotPrice)})</span>`;
+    } else if (metrics.minWhatnotPrice !== null) {
+      profitBadge = `<span class="so-payout-pill is-positive">Über Min.</span>`;
+    }
+
+    const prefixLabel = isTyped ? 'Netto nach Geb. & St.:' : 'Bei CM-Preis netto:';
+    return `
+      <span class="so-payout-label">${prefixLabel} <strong class="so-payout-val">${netStr}</strong></span>
+      ${profitBadge}
+    `;
   }
 
   toggleListModal() {
@@ -432,6 +572,11 @@ export class StreamOverlay {
     if (clearBtn) {
       clearBtn.style.display = val ? 'flex' : 'none';
     }
+
+    const livePayoutBar = this.container?.querySelector('#so-live-payout-bar');
+    if (livePayoutBar && currentCard) {
+      livePayoutBar.innerHTML = this.renderLivePayoutBarHtml(currentCard);
+    }
   }
 
   nextCard() {
@@ -448,6 +593,7 @@ export class StreamOverlay {
         this.currentIndex = this.queue.length; // Finished
       }
       const nextCard = this.queue[this.currentIndex];
+      this.isEditingBuyIn = false;
       this.currentInputPrice = (nextCard && nextCard.soldPrice != null) ? String(nextCard.soldPrice).replace('.', ',') : '';
 
       this.render();
@@ -477,6 +623,7 @@ export class StreamOverlay {
         this.currentIndex--;
       }
       const prevCard = this.queue[this.currentIndex];
+      this.isEditingBuyIn = false;
       this.currentInputPrice = (prevCard && prevCard.soldPrice != null) ? String(prevCard.soldPrice).replace('.', ',') : '';
 
       this.render();
@@ -528,6 +675,7 @@ export class StreamOverlay {
         this.currentIndex = this.queue.length;
       }
       const nextCard = this.queue[this.currentIndex];
+      this.isEditingBuyIn = false;
       this.currentInputPrice = (nextCard && nextCard.soldPrice != null) ? String(nextCard.soldPrice).replace('.', ',') : '';
 
       this.render();
@@ -583,6 +731,7 @@ export class StreamOverlay {
     const rawImage = card.imageUrl || card.cardDetails?.image_url || null;
     const imageSrc = getProxiedImageUrl(rawImage);
     const langFlag = getLanguageFlag(card.rawLanguage);
+    const metrics = calculateCardWhatnotMetrics(card, this.whatnotSettings);
 
     return `
       <div class="so-list-card-item ${isCurrent ? 'is-current' : ''} ${isSold ? 'is-sold' : ''}" data-card-idx="${originalIndex}">
@@ -601,6 +750,8 @@ export class StreamOverlay {
           <div style="display: flex; gap: 6px; margin-top: 4px; align-items: center; flex-wrap: wrap;">
             <span class="so-list-pill">${card.rawCondition || 'NM'}</span>
             <span class="so-list-pill">${langFlag} ${card.rawLanguage || 'EN'}</span>
+            ${this.whatnotSettings.showBuyIn && metrics.buyInPrice !== null ? `<span class="so-list-pill is-ek">EK ${formatEuro(metrics.buyInPrice)}</span>` : ''}
+            ${metrics.minWhatnotPrice !== null ? `<span class="so-list-pill is-whatnot" title="Min. Whatnot (${metrics.basis === 'buy_in' ? 'Break-Even EK' : 'Basis CM'})">Min. ${formatEuro(metrics.minWhatnotPrice)}</span>` : ''}
             ${isCurrent ? `<span class="so-list-status-badge current">Aktiv</span>` : ''}
             ${isSold ? `<span class="so-list-status-badge sold">✓ Verkauft ${soldPriceDisplay ? `(${soldPriceDisplay})` : ''}</span>` : ''}
           </div>
@@ -611,6 +762,271 @@ export class StreamOverlay {
         </div>
       </div>
     `;
+  }
+
+  renderFeesDialogHtml(activeCard) {
+    const s = this.whatnotSettings;
+    const fmtInput = (n) => String(Math.round(Number(n) * 100) / 100).replace('.', ',');
+
+    return `
+      <dialog id="so-fees-dialog" class="so-fees-dialog" aria-labelledby="so-fees-dialog-title" closedby="any">
+        <div class="so-fees-dialog-shell">
+          <div class="so-fees-dialog-header">
+            <div>
+              <h1 id="so-fees-dialog-title" class="so-fees-dialog-title">Whatnot Gebühren & Steuern</h1>
+              <p class="so-fees-dialog-subtitle">Berechnet den minimalen Verkaufspreis pro Karte automatisch.</p>
+            </div>
+            <button type="button" class="so-list-close-btn" id="so-fees-close-btn" aria-label="Dialog schließen">✕</button>
+          </div>
+
+          <form id="so-fees-form" method="dialog" class="so-fees-form">
+            <div class="so-fees-presets">
+              <span class="so-fees-section-label">Vorlagen</span>
+              <div class="so-fees-preset-row">
+                ${Object.values(WHATNOT_PRESETS).map((preset) => `
+                  <button type="button" class="so-fees-preset-btn" data-preset="${preset.id}">
+                    ${preset.label}
+                  </button>
+                `).join('')}
+              </div>
+            </div>
+
+            <div class="so-fees-fields-grid">
+              <div class="so-fees-field">
+                <label for="so-fee-commission">Whatnot Provision (%)</label>
+                <input type="text" id="so-fee-commission" name="commissionPct" inputmode="decimal" value="${fmtInput(s.commissionPct)}" autocomplete="off" autocorrect="off" spellcheck="false" />
+              </div>
+              <div class="so-fees-field">
+                <label for="so-fee-processing">Zahlungsgebühr (%)</label>
+                <input type="text" id="so-fee-processing" name="processingPct" inputmode="decimal" value="${fmtInput(s.processingPct)}" autocomplete="off" autocorrect="off" spellcheck="false" />
+              </div>
+              <div class="so-fees-field">
+                <label for="so-fee-fixed">Fixgebühr / Verkauf (€)</label>
+                <input type="text" id="so-fee-fixed" name="processingFixed" inputmode="decimal" value="${fmtInput(s.processingFixed)}" autocomplete="off" autocorrect="off" spellcheck="false" />
+              </div>
+              <div class="so-fees-field">
+                <label for="so-fee-vat">USt auf Gebühren (%)</label>
+                <input type="text" id="so-fee-vat" name="feeVatPct" inputmode="decimal" value="${fmtInput(s.feeVatPct)}" autocomplete="off" autocorrect="off" spellcheck="false" />
+              </div>
+              <div class="so-fees-field">
+                <label for="so-fee-extra">Zusatzkosten / Karte (€)</label>
+                <input type="text" id="so-fee-extra" name="extraFixedCost" inputmode="decimal" value="${fmtInput(s.extraFixedCost)}" autocomplete="off" autocorrect="off" spellcheck="false" />
+              </div>
+              <div class="so-fees-field">
+                <label for="so-fee-taxrate">Steuersatz / USt (%)</label>
+                <input type="text" id="so-fee-taxrate" name="taxRatePct" inputmode="decimal" value="${fmtInput(s.taxRatePct)}" autocomplete="off" autocorrect="off" spellcheck="false" ${s.taxMode === 'none' ? 'disabled' : ''} />
+              </div>
+            </div>
+
+            <fieldset class="so-tax-fieldset">
+              <legend>Steuer-Modell (DE / EU)</legend>
+              <div class="so-tax-radio-list">
+                <label class="so-tax-radio-option" for="so-tax-standard">
+                  <input type="radio" id="so-tax-standard" name="taxMode" value="standard_vat" ${s.taxMode === 'standard_vat' ? 'checked' : ''} />
+                  <span class="so-tax-radio-copy">
+                    <strong>Regelbesteuerung (USt auf Verkaufspreis)</strong>
+                    <small>z. B. 19% MwSt aus dem Brutto-Verkaufspreis</small>
+                  </span>
+                </label>
+                <label class="so-tax-radio-option" for="so-tax-margin">
+                  <input type="radio" id="so-tax-margin" name="taxMode" value="margin_vat" ${s.taxMode === 'margin_vat' ? 'checked' : ''} />
+                  <span class="so-tax-radio-copy">
+                    <strong>Differenzbesteuerung (§ 25a UStG)</strong>
+                    <small>19% USt nur auf die Marge (Verkaufspreis − EK)</small>
+                  </span>
+                </label>
+                <label class="so-tax-radio-option" for="so-tax-none">
+                  <input type="radio" id="so-tax-none" name="taxMode" value="none" ${s.taxMode === 'none' ? 'checked' : ''} />
+                  <span class="so-tax-radio-copy">
+                    <strong>Kleinunternehmer (§ 19 UStG) / Keine USt</strong>
+                    <small>0% Verkaufs-USt (ggf. 19% USt auf Gebühren oben setzen)</small>
+                  </span>
+                </label>
+              </div>
+            </fieldset>
+
+            <div class="so-fees-checkbox-row">
+              <input type="checkbox" id="so-fee-show-buyin" name="showBuyIn" ${s.showBuyIn ? 'checked' : ''} />
+              <label for="so-fee-show-buyin">Einkaufspreis (EK) im Stream Overlay anzeigen</label>
+            </div>
+
+            <div class="so-fees-preview-box" id="so-fees-live-preview" aria-live="polite"></div>
+
+            <div class="so-fees-dialog-footer">
+              <button type="button" class="shadcn-btn shadcn-btn-secondary" id="so-fees-reset-btn">Standard</button>
+              <div class="so-fees-footer-right">
+                <button type="button" class="shadcn-btn shadcn-btn-secondary" id="so-fees-cancel-btn">Abbrechen</button>
+                <button type="submit" class="shadcn-btn shadcn-btn-primary" value="save">Übernehmen</button>
+              </div>
+            </div>
+          </form>
+        </div>
+      </dialog>
+    `;
+  }
+
+  readSettingsFromDialog(dialog) {
+    if (!dialog) return { ...this.whatnotSettings };
+    const form = dialog.querySelector('#so-fees-form');
+    if (!form) return { ...this.whatnotSettings };
+    const checkedTaxMode = form.querySelector('input[name="taxMode"]:checked')?.value || this.whatnotSettings.taxMode;
+
+    return normalizeWhatnotSettings({
+      commissionPct: form.querySelector('#so-fee-commission')?.value,
+      processingPct: form.querySelector('#so-fee-processing')?.value,
+      processingFixed: form.querySelector('#so-fee-fixed')?.value,
+      feeVatPct: form.querySelector('#so-fee-vat')?.value,
+      extraFixedCost: form.querySelector('#so-fee-extra')?.value,
+      taxRatePct: form.querySelector('#so-fee-taxrate')?.value,
+      taxMode: checkedTaxMode,
+      showBuyIn: Boolean(form.querySelector('#so-fee-show-buyin')?.checked),
+    });
+  }
+
+  updateFeesDialogPreview(dialog) {
+    const previewEl = dialog?.querySelector('#so-fees-live-preview');
+    if (!previewEl) return;
+
+    const draft = this.readSettingsFromDialog(dialog);
+    const activeCard = this.queue[this.currentIndex];
+    const activeBuyIn = resolveCardBuyInPrice(activeCard);
+    const activeCm = activeCard && typeof activeCard.lastPrice === 'number' && activeCard.lastPrice > 0 ? activeCard.lastPrice : null;
+
+    const sampleCard = activeBuyIn !== null
+      ? { buyInPrice: activeBuyIn, lastPrice: activeCm }
+      : activeCm !== null
+        ? { buyInPrice: null, lastPrice: activeCm }
+        : { buyInPrice: 10, lastPrice: 15 };
+
+    const sampleLabel = activeBuyIn !== null
+      ? `Aktuelle Karte (EK ${formatEuro(activeBuyIn)})`
+      : activeCm !== null
+        ? `Aktuelle Karte (CM ${formatEuro(activeCm)})`
+        : 'Beispielkarte (EK 10,00 €)';
+
+    const metrics = calculateCardWhatnotMetrics(sampleCard, draft);
+    const bd = metrics.breakdownAtMin;
+
+    if (!bd || metrics.minWhatnotPrice === null) {
+      previewEl.innerHTML = `<div class="so-preview-warn">Gebühren + Steuern überschreiten 100% — bitte Werte prüfen.</div>`;
+      return;
+    }
+
+    previewEl.innerHTML = `
+      <div class="so-preview-top">
+        <span class="so-preview-heading">Rechenbeispiel · ${sampleLabel}</span>
+        <span class="so-preview-min-val">Min. ${formatEuro(metrics.minWhatnotPrice)}</span>
+      </div>
+      <div class="so-preview-grid">
+        <div><span>Provision (${formatPercent(draft.commissionPct)})</span><strong>−${formatEuro(bd.commission)}</strong></div>
+        <div><span>Zahlung (${formatPercent(draft.processingPct)} + ${formatEuro(draft.processingFixed)})</span><strong>−${formatEuro(bd.processing)}</strong></div>
+        ${draft.feeVatPct > 0 ? `<div><span>USt auf Gebühren (${formatPercent(draft.feeVatPct)})</span><strong>−${formatEuro(bd.feeVat)}</strong></div>` : ''}
+        ${draft.extraFixedCost > 0 ? `<div><span>Zusatzkosten</span><strong>−${formatEuro(bd.extraFixedCost)}</strong></div>` : ''}
+        <div><span>Verkaufssteuer</span><strong>−${formatEuro(bd.salesTax)}</strong></div>
+        <div class="is-net"><span>Netto-Auszahlung</span><strong>${formatEuro(bd.netPayout)}</strong></div>
+      </div>
+    `;
+  }
+
+  attachFeesDialogEvents() {
+    const dialog = this.container?.querySelector('#so-fees-dialog');
+    if (!dialog) return;
+
+    const form = dialog.querySelector('#so-fees-form');
+    const closeBtn = dialog.querySelector('#so-fees-close-btn');
+    const cancelBtn = dialog.querySelector('#so-fees-cancel-btn');
+    const resetBtn = dialog.querySelector('#so-fees-reset-btn');
+    const taxRateInput = dialog.querySelector('#so-fee-taxrate');
+
+    const syncTaxRateDisabled = () => {
+      if (!taxRateInput) return;
+      const mode = dialog.querySelector('input[name="taxMode"]:checked')?.value;
+      taxRateInput.disabled = mode === 'none';
+    };
+
+    if (closeBtn) {
+      closeBtn.addEventListener('click', () => dialog.close('cancel'));
+    }
+    if (cancelBtn) {
+      cancelBtn.addEventListener('click', () => dialog.close('cancel'));
+    }
+
+    // Fallback for browsers without native dialog closedby="any" (e.g. Safari / iPadOS)
+    if (!('closedBy' in HTMLDialogElement.prototype)) {
+      const isOutside = (e) => {
+        const r = dialog.getBoundingClientRect();
+        return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+      };
+      let pressedOutside = false;
+      dialog.addEventListener('pointerdown', (e) => {
+        pressedOutside = isOutside(e);
+      });
+      dialog.addEventListener('pointerup', (e) => {
+        if (pressedOutside && isOutside(e)) {
+          dialog.close('cancel');
+        }
+        pressedOutside = false;
+      });
+    }
+
+    // Preset buttons
+    dialog.querySelectorAll('.so-fees-preset-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const presetId = btn.getAttribute('data-preset');
+        const preset = WHATNOT_PRESETS[presetId];
+        if (!preset) return;
+        const fmt = (n) => String(n).replace('.', ',');
+        const commEl = dialog.querySelector('#so-fee-commission');
+        const procEl = dialog.querySelector('#so-fee-processing');
+        const fixEl = dialog.querySelector('#so-fee-fixed');
+        const vatEl = dialog.querySelector('#so-fee-vat');
+        if (commEl) commEl.value = fmt(preset.commissionPct);
+        if (procEl) procEl.value = fmt(preset.processingPct);
+        if (fixEl) fixEl.value = fmt(preset.processingFixed);
+        if (vatEl) vatEl.value = fmt(preset.feeVatPct);
+        this.updateFeesDialogPreview(dialog);
+      });
+    });
+
+    if (resetBtn) {
+      resetBtn.addEventListener('click', () => {
+        const d = DEFAULT_WHATNOT_SETTINGS;
+        const fmt = (n) => String(n).replace('.', ',');
+        dialog.querySelector('#so-fee-commission').value = fmt(d.commissionPct);
+        dialog.querySelector('#so-fee-processing').value = fmt(d.processingPct);
+        dialog.querySelector('#so-fee-fixed').value = fmt(d.processingFixed);
+        dialog.querySelector('#so-fee-vat').value = fmt(d.feeVatPct);
+        dialog.querySelector('#so-fee-extra').value = fmt(d.extraFixedCost);
+        dialog.querySelector('#so-fee-taxrate').value = fmt(d.taxRatePct);
+        const stdRadio = dialog.querySelector('#so-tax-standard');
+        if (stdRadio) stdRadio.checked = true;
+        const showBuyInEl = dialog.querySelector('#so-fee-show-buyin');
+        if (showBuyInEl) showBuyInEl.checked = d.showBuyIn;
+        syncTaxRateDisabled();
+        this.updateFeesDialogPreview(dialog);
+      });
+    }
+
+    if (form) {
+      form.addEventListener('input', () => {
+        syncTaxRateDisabled();
+        this.updateFeesDialogPreview(dialog);
+      });
+      form.addEventListener('change', () => {
+        syncTaxRateDisabled();
+        this.updateFeesDialogPreview(dialog);
+      });
+    }
+
+    dialog.addEventListener('close', () => {
+      const action = dialog.returnValue;
+      dialog.returnValue = '';
+      if (action === 'save') {
+        const nextSettings = this.readSettingsFromDialog(dialog);
+        this.whatnotSettings = saveWhatnotSettings(nextSettings);
+        this.render();
+      }
+    });
   }
 
   renderListDrawerHtml(totalCards, stats) {
@@ -703,6 +1119,8 @@ export class StreamOverlay {
     const stats = this.getStats();
 
     if (this.currentIndex >= totalCards) {
+      const profitSign = stats.totalProfitWithBuyIn >= 0 ? '+' : '−';
+      const profitColor = stats.totalProfitWithBuyIn >= 0 ? '#4ade80' : '#f87171';
       this.container.innerHTML = `
         <div class="stream-overlay-finished glass-panel">
           <div class="finished-badge" style="display: inline-flex; align-items: center; gap: 8px;">
@@ -723,12 +1141,22 @@ export class StreamOverlay {
             </div>
             <div class="stat-box accent">
               <span class="stat-label">Ø Verkaufspreis</span>
-              <span class="stat-val">${stats.soldCount > 0 ? stats.avgPrice.toFixed(2).replace('.', ',') + ' €' : '—'}</span>
+              <span class="stat-val">${stats.soldCount > 0 ? formatEuro(stats.avgPrice) : '—'}</span>
             </div>
             <div class="stat-box accent">
               <span class="stat-label">Gesamtumsatz</span>
-              <span class="stat-val" style="color: #4ade80;">${stats.totalRevenue.toFixed(2).replace('.', ',')} €</span>
+              <span class="stat-val" style="color: #4ade80;">${formatEuro(stats.totalRevenue)}</span>
             </div>
+            <div class="stat-box">
+              <span class="stat-label">Whatnot Netto</span>
+              <span class="stat-val" style="color: #fbbf24;">${formatEuro(stats.totalNetRevenue)}</span>
+            </div>
+            ${stats.soldWithBuyInCount > 0 ? `
+              <div class="stat-box">
+                <span class="stat-label">Netto-Gewinn (${stats.soldWithBuyInCount} mit EK)</span>
+                <span class="stat-val" style="color: ${profitColor};">${profitSign}${formatEuro(Math.abs(stats.totalProfitWithBuyIn))}</span>
+              </div>
+            ` : ''}
           </div>
           <div style="display: flex; gap: 12px; margin-top: 1rem; flex-wrap: wrap; justify-content: center;">
             <button class="btn btn-primary btn-lg" id="so-restart-btn">
@@ -743,12 +1171,14 @@ export class StreamOverlay {
           </div>
         </div>
         ${this.isListOpen ? this.renderListDrawerHtml(totalCards, stats) : ''}
+        ${this.renderFeesDialogHtml(null)}
       `;
 
       const restartBtn = this.container.querySelector('#so-restart-btn');
       if (restartBtn) {
         restartBtn.addEventListener('click', () => {
           this.currentIndex = 0;
+          this.isEditingBuyIn = false;
           const firstCard = this.queue[0];
           this.currentInputPrice = (firstCard && firstCard.soldPrice != null) ? String(firstCard.soldPrice).replace('.', ',') : '';
           this.render();
@@ -764,6 +1194,7 @@ export class StreamOverlay {
       }
 
       this.attachListDrawerEvents();
+      this.attachFeesDialogEvents();
       return;
     }
 
@@ -776,8 +1207,9 @@ export class StreamOverlay {
     const variantTag = resolved.variantTag;
     const variantLabel = resolved.variantLabel;
 
-    const hasPrice = currentCard.lastPrice !== null && currentCard.lastPrice !== undefined;
-    const priceDisplay = hasPrice ? `${currentCard.lastPrice.toFixed(2).replace('.', ',')} €` : 'Keine DB-Daten';
+    const metrics = calculateCardWhatnotMetrics(currentCard, this.whatnotSettings);
+    const hasPrice = metrics.cmPrice !== null;
+    const priceDisplay = hasPrice ? formatEuro(metrics.cmPrice) : 'Keine DB-Daten';
     const checkDisplay = currentCard.lastCheckRelative || currentCard.lastCheckDate || 'Noch nicht gecheckt';
     const filterDisplay = currentCard.filterInfo || 'Standard Filter';
     const rawImage = currentCard.imageUrl || currentCard.cardDetails?.image_url || null;
@@ -787,6 +1219,36 @@ export class StreamOverlay {
     const filterBadgesHtml = renderFilterBadges(filterDisplay, currentCard.rawCondition, currentCard.rawLanguage);
     const soldButtonText = this.getSoldButtonLabel(currentCard);
     const displayVal = this.currentInputPrice || '';
+    const buyInEditVal = metrics.buyInPrice !== null ? metrics.buyInPrice.toFixed(2).replace('.', ',') : '';
+    const isMinAboveCm = metrics.basis === 'buy_in' && metrics.cmVsMinDiff !== null && metrics.cmVsMinDiff < 0;
+
+    const basisBadgeHtml =
+      metrics.basis === 'buy_in'
+        ? `<span class="so-basis-pill is-ek">Break-Even EK</span>`
+        : metrics.basis === 'cm'
+          ? `<span class="so-basis-pill is-cm">Basis CM</span>`
+          : `<span class="so-basis-pill">Kein Wert</span>`;
+
+    let whatnotSubHtml = `<span class="so-kpi-sub-muted">EK oder CM nötig</span>`;
+    if (metrics.breakdownAtMin && metrics.minWhatnotPrice !== null) {
+      const feeStr = formatEuro(metrics.breakdownAtMin.totalFees);
+      const taxStr = formatEuro(metrics.breakdownAtMin.salesTax);
+      let spreadHtml = '';
+      if (metrics.cmVsMinDiff !== null) {
+        if (metrics.cmVsMinDiff >= 0) {
+          spreadHtml = `<span class="so-spread-tag is-ok">${formatEuro(metrics.cmVsMinDiff)} unter CM</span>`;
+        } else {
+          spreadHtml = `<span class="so-spread-tag is-warn">${formatEuro(Math.abs(metrics.cmVsMinDiff))} über CM</span>`;
+        }
+      }
+      whatnotSubHtml = `
+        <span class="so-kpi-sub-muted">Geb. ${feeStr}${metrics.breakdownAtMin.salesTax > 0 ? ` · St. ${taxStr}` : ''}</span>
+        ${spreadHtml}
+      `;
+    }
+
+    const showBuyIn = this.whatnotSettings.showBuyIn;
+    const buyInSourceLabel = currentCard.buyInSource === 'csv' ? 'CSV' : (metrics.buyInPrice !== null ? 'Manuell' : 'Optional');
 
     this.container.innerHTML = `
       <div class="stream-overlay-active glass-panel ${this.isFullscreen ? 'is-fullscreen' : ''}">
@@ -809,9 +1271,9 @@ export class StreamOverlay {
             </div>
           </div>
 
-          <div style="display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap;">
+          <div style="display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap;">
             ${this.onSyncRequest ? `
-              <button class="so-btn-list-trigger so-btn-sync-trigger" id="so-sync-trigger-btn" data-state="${this.syncStatus}" title="Neueste CSV aus der Cloud abrufen" ${this.syncStatus === 'syncing' ? 'disabled' : ''}>
+              <button type="button" class="so-btn-list-trigger so-btn-sync-trigger" id="so-sync-trigger-btn" data-state="${this.syncStatus}" title="Neueste CSV aus der Cloud abrufen" ${this.syncStatus === 'syncing' ? 'disabled' : ''}>
                 <svg class="so-sync-icon ${this.syncStatus === 'syncing' ? 'so-spin' : ''}" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
                   <path d="M3 3v5h5" />
@@ -821,10 +1283,24 @@ export class StreamOverlay {
                 <span class="so-sync-label">${this.syncStatus === 'syncing' ? 'Sync...' : (this.syncStatus === 'error' ? 'Retry Sync' : (this.syncStatusText || 'Sync'))}</span>
               </button>
             ` : ''}
-            <button class="so-btn-list-trigger" id="so-list-trigger-btn" title="Karten-Liste öffnen (Taste L)">
+            <button type="button" class="so-btn-list-trigger so-btn-fees-trigger" id="so-fees-trigger-btn" title="Whatnot Gebühren & Steuern konfigurieren (${metrics.summaryText})">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <line x1="4" y1="21" x2="4" y2="14" />
+                <line x1="4" y1="10" x2="4" y2="3" />
+                <line x1="12" y1="21" x2="12" y2="12" />
+                <line x1="12" y1="8" x2="12" y2="3" />
+                <line x1="20" y1="21" x2="20" y2="16" />
+                <line x1="20" y1="12" x2="20" y2="3" />
+                <line x1="1" y1="14" x2="7" y2="14" />
+                <line x1="9" y1="8" x2="15" y2="8" />
+                <line x1="17" y1="16" x2="23" y2="16" />
+              </svg>
+              <span>Gebühren</span>
+            </button>
+            <button type="button" class="so-btn-list-trigger" id="so-list-trigger-btn" title="Karten-Liste öffnen (Taste L)">
               <span>📋</span> Liste (${totalCards})
             </button>
-            <button class="so-btn-fs-trigger" id="so-fs-trigger-btn" title="Vollbild Modus für iPad (Taste F)">
+            <button type="button" class="so-btn-fs-trigger" id="so-fs-trigger-btn" title="Vollbild Modus für iPad (Taste F)">
               ${this.isFullscreen ? '↙ Beenden' : '⛶ Vollbild'}
             </button>
           </div>
@@ -871,22 +1347,83 @@ export class StreamOverlay {
               ${nameEn ? `<div class="so-card-subtitle-en">Original: ${nameEn}</div>` : ''}
             </div>
 
-            <div class="so-price-cards" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px;">
-              <div class="so-price-card primary">
-                <span class="price-label">🇪🇺 Cardmarket (EUR)</span>
-                <span class="price-value" style="color: ${hasPrice ? '#10b981' : '#a1a1aa'};">${priceDisplay}</span>
+            <!-- 3-Column Financial KPI Grid: Buy-In (EK) -> Cardmarket (CM) -> Min. Whatnot -->
+            <div class="so-kpi-grid ${showBuyIn ? 'cols-3' : 'cols-2'}">
+              ${showBuyIn ? `
+                <div class="so-kpi-card is-buyin ${this.isEditingBuyIn ? 'is-editing' : ''}">
+                  <div class="so-kpi-top">
+                    <span class="so-kpi-eyebrow">Einkauf (EK)</span>
+                    <span class="so-kpi-tag ${metrics.buyInPrice !== null ? 'is-active' : ''}">${buyInSourceLabel}</span>
+                  </div>
+                  ${this.isEditingBuyIn ? `
+                    <div class="so-buyin-edit-row">
+                      <span class="so-buyin-currency">€</span>
+                      <input type="text" id="so-buyin-input" class="so-buyin-input" inputmode="decimal" value="${buyInEditVal}" placeholder="0,00" autocomplete="off" aria-label="Einkaufspreis in Euro" />
+                      <button type="button" class="so-buyin-action-btn is-save" id="so-buyin-save-btn" title="Speichern">✓</button>
+                      <button type="button" class="so-buyin-action-btn is-cancel" id="so-buyin-cancel-btn" title="Abbrechen">✕</button>
+                    </div>
+                  ` : `
+                    <button type="button" class="so-buyin-display-btn" id="so-buyin-edit-trigger" title="Einkaufspreis (EK) für diese Karte eingeben oder ändern">
+                      <span class="so-kpi-value ${metrics.buyInPrice === null ? 'is-empty' : ''}">${metrics.buyInPrice !== null ? formatEuro(metrics.buyInPrice) : '—'}</span>
+                      <span class="so-kpi-sub">
+                        <span class="so-kpi-sub-muted">${metrics.buyInPrice !== null ? 'Tippen zum Ändern' : '+ EK eintragen'}</span>
+                      </span>
+                    </button>
+                  `}
+                </div>
+              ` : ''}
+
+              <div class="so-kpi-card is-cm">
+                <div class="so-kpi-top">
+                  <span class="so-kpi-eyebrow">Cardmarket (CM)</span>
+                  <span class="so-kpi-check-time" title="Letzter Preis-Check">${checkDisplay}</span>
+                </div>
+                <div class="so-kpi-value ${hasPrice ? 'is-emerald' : 'is-empty'}">${priceDisplay}</div>
+                <div class="so-kpi-sub">
+                  ${metrics.netAtCm !== null
+                    ? `<span class="so-kpi-sub-muted">Bei CM netto: <strong>${formatEuro(metrics.netAtCm)}</strong></span>`
+                    : `<span class="so-kpi-sub-muted">Kein CM-Preis in DB</span>`}
+                </div>
               </div>
-              <div class="so-price-card trend">
-                <span class="price-label">Letzter Check & Filter</span>
-                <span class="price-value" style="font-size: 1.15rem; color: #ffffff;">${checkDisplay}</span>
-                ${filterBadgesHtml}
+
+              <div class="so-kpi-card is-whatnot ${isMinAboveCm ? 'is-alert' : ''}">
+                <div class="so-kpi-top">
+                  <span class="so-kpi-eyebrow">Min. Whatnot</span>
+                  ${basisBadgeHtml}
+                </div>
+                <div class="so-kpi-value ${metrics.minWhatnotPrice !== null ? (isMinAboveCm ? 'is-danger' : 'is-amber') : 'is-empty'}">
+                  ${metrics.minWhatnotPrice !== null ? formatEuro(metrics.minWhatnotPrice) : '—'}
+                </div>
+                <div class="so-kpi-sub">
+                  ${whatnotSubHtml}
+                </div>
               </div>
+            </div>
+
+            <!-- Compact Check Filter & Fee Formula Bar -->
+            <div class="so-meta-strip">
+              ${filterBadgesHtml}
+              <button type="button" class="so-formula-chip" id="so-formula-chip-btn" title="Whatnot Gebühren & Steuern anpassen">
+                <span>${metrics.summaryText}</span>
+              </button>
             </div>
 
             <!-- Quick-Sell Terminal with Zahlenraster -->
             <div class="so-sell-terminal">
               <div class="so-terminal-header">
                 <div class="so-terminal-label">Verkaufspreis eingeben</div>
+                <div class="so-quick-chips">
+                  ${metrics.minWhatnotPrice !== null ? `
+                    <button type="button" class="so-quick-chip chip-min" id="so-chip-min-btn" title="Min. Whatnot Preis übernehmen">
+                      Min ${formatEuro(metrics.minWhatnotPrice)}
+                    </button>
+                  ` : ''}
+                  ${metrics.cmPrice !== null ? `
+                    <button type="button" class="so-quick-chip chip-cm" id="so-chip-cm-btn" title="Cardmarket Preis übernehmen">
+                      CM ${formatEuro(metrics.cmPrice)}
+                    </button>
+                  ` : ''}
+                </div>
               </div>
 
               <div class="so-terminal-body">
@@ -896,6 +1433,11 @@ export class StreamOverlay {
                   <input type="text" class="so-price-display-input" id="so-price-input" 
                          inputmode="decimal" placeholder="0,00" value="${displayVal}" autocomplete="off" />
                   <button type="button" class="so-input-clear-btn" id="so-input-clear" title="Löschen" style="display: ${displayVal ? 'flex' : 'none'};">✕</button>
+                </div>
+
+                <!-- Live Whatnot Net Payout & Profit Indicator -->
+                <div class="so-live-payout-bar" id="so-live-payout-bar" aria-live="polite">
+                  ${this.renderLivePayoutBarHtml(currentCard)}
                 </div>
 
                 <!-- Touch-friendly Zahlenraster (Numpad) -->
@@ -936,12 +1478,72 @@ export class StreamOverlay {
         </div>
       </div>
       ${this.isListOpen ? this.renderListDrawerHtml(totalCards, stats) : ''}
+      ${this.renderFeesDialogHtml(currentCard)}
     `;
 
     // Event Listeners
     const syncBtn = this.container.querySelector('#so-sync-trigger-btn');
     if (syncBtn && this.onSyncRequest) {
       syncBtn.addEventListener('click', () => this.onSyncRequest());
+    }
+
+    const feesBtn = this.container.querySelector('#so-fees-trigger-btn');
+    if (feesBtn) {
+      feesBtn.addEventListener('click', () => this.openFeesDialog());
+    }
+
+    const formulaChipBtn = this.container.querySelector('#so-formula-chip-btn');
+    if (formulaChipBtn) {
+      formulaChipBtn.addEventListener('click', () => this.openFeesDialog());
+    }
+
+    const buyInEditTrigger = this.container.querySelector('#so-buyin-edit-trigger');
+    if (buyInEditTrigger) {
+      buyInEditTrigger.addEventListener('click', () => this.startEditBuyIn());
+    }
+
+    const buyInInput = this.container.querySelector('#so-buyin-input');
+    const buyInSaveBtn = this.container.querySelector('#so-buyin-save-btn');
+    const buyInCancelBtn = this.container.querySelector('#so-buyin-cancel-btn');
+
+    if (buyInSaveBtn && buyInInput) {
+      buyInSaveBtn.addEventListener('click', () => this.saveBuyInInput(buyInInput.value));
+    }
+    if (buyInCancelBtn) {
+      buyInCancelBtn.addEventListener('click', () => this.cancelEditBuyIn());
+    }
+    if (buyInInput) {
+      buyInInput.addEventListener('input', (e) => {
+        let clean = e.target.value.replace(/[^0-9,\.]/g, '').replace('.', ',');
+        const commaIdx = clean.indexOf(',');
+        if (commaIdx !== -1) {
+          clean = clean.slice(0, commaIdx + 1) + clean.slice(commaIdx + 1).replace(/,/g, '');
+          const parts = clean.split(',');
+          if (parts[1].length > 2) {
+            clean = parts[0] + ',' + parts[1].slice(0, 2);
+          }
+        }
+        buyInInput.value = clean;
+      });
+      buyInInput.addEventListener('keydown', (e) => {
+        if (e.code === 'Enter' && !e.isComposing) {
+          e.preventDefault();
+          this.saveBuyInInput(buyInInput.value);
+        } else if (e.code === 'Escape') {
+          e.preventDefault();
+          this.cancelEditBuyIn();
+        }
+      });
+    }
+
+    const chipMinBtn = this.container.querySelector('#so-chip-min-btn');
+    if (chipMinBtn && metrics.minWhatnotPrice !== null) {
+      chipMinBtn.addEventListener('click', () => this.setPricePreset(metrics.minWhatnotPrice));
+    }
+
+    const chipCmBtn = this.container.querySelector('#so-chip-cm-btn');
+    if (chipCmBtn && metrics.cmPrice !== null) {
+      chipCmBtn.addEventListener('click', () => this.setPricePreset(metrics.cmPrice));
     }
 
     const listBtn = this.container.querySelector('#so-list-trigger-btn');
@@ -1013,7 +1615,7 @@ export class StreamOverlay {
       });
 
       priceInput.addEventListener('keydown', (e) => {
-        if (e.code === 'Enter') {
+        if (e.code === 'Enter' && !e.isComposing) {
           e.preventDefault();
           const btn = this.container.querySelector('#so-sold-btn');
           if (btn) btn.classList.add('sold-animated');
@@ -1023,6 +1625,7 @@ export class StreamOverlay {
     }
 
     this.attachListDrawerEvents();
+    this.attachFeesDialogEvents();
   }
 
   attachListDrawerEvents() {
