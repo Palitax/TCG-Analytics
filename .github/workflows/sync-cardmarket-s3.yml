@@ -1,0 +1,54 @@
+name: Sync Cardmarket S3 Price Guide
+
+on:
+  schedule:
+    # Runs daily at 04:30 UTC (after Cardmarket's nightly S3 generation around 01:40 UTC)
+    - cron: '30 4 * * *'
+  workflow_dispatch:
+    inputs:
+      games:
+        description: 'Cardmarket Game IDs or names (e.g. 6,18 or all)'
+        required: false
+        default: '6,18'
+      sealed_only:
+        description: 'Sync sealed / non-single products only'
+        type: boolean
+        required: false
+        default: false
+      dry_run:
+        description: 'Download & parse without writing to Supabase'
+        type: boolean
+        required: false
+        default: false
+
+concurrency:
+  group: cardmarket-s3-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Run Cardmarket S3 Daily Price Guide Sync
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: |
+          ARGS="--games=${{ github.event.inputs.games || '6,18' }}"
+          if [ "${{ github.event.inputs.sealed_only }}" = "true" ]; then
+            ARGS="$ARGS --sealed-only"
+          fi
+          if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
+            ARGS="$ARGS --dry-run"
+          fi
+          node scripts/sync_cardmarket_s3.js $ARGS

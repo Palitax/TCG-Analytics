@@ -2,6 +2,7 @@ import { parseCSV, normalizeScanData, extractCardCode, parseCardCodeComponents, 
 import { getGermanCardDetails, formatCardMeta, translateCardName, getEnglishPokemonName, translateSetName, detectSetFromFraction } from './tcg-translations.js';
 import { supabase, SUPABASE_URL, SUPABASE_ANON_KEY } from './supabase.js';
 import { fetchTCGPlayerPrice, getTCGPlayerSearchUrl } from './tcgplayer-service.js';
+import { lookupCardmarketGuideFallback } from './cardmarket-guide-service.js';
 import {
   getManualPriceForCard,
   fetchRemoteManualPricesIndex,
@@ -533,11 +534,35 @@ export class BulkScanner {
       item.setNameDe = germanDetails.setNameDe || item.rawSet || '';
       item.variant = germanDetails.variant || item.variant || parsedComp?.variantTag || null;
 
-      item.status = 'needs_review';
-      item.lastPrice = null;
-      item.lastCheckDate = null;
-      item.lastCheckRelative = null;
-      item.filterInfo = defaultFilterInfo;
+      // Base-Layer Fallback: Official Cardmarket S3 Daily Price Guide (`cm_price_guide`)
+      try {
+        const guideMatch = await lookupCardmarketGuideFallback({
+          nameEn: nameEn || cleanName,
+          nameDe: item.nameDe || cleanName,
+          code,
+          tcg: item.tcg || 'Pokemon',
+          isSealed: false,
+        });
+        if (guideMatch && guideMatch.primary_price !== null) {
+          item.status = 'matched';
+          item.priceSource = 'cm_s3_guide';
+          item.lastPrice = guideMatch.primary_price;
+          item.lastCheckDate = guideMatch.snapshot_date || null;
+          item.lastCheckRelative = guideMatch.snapshot_date ? `CM S3 (${guideMatch.snapshot_date})` : 'CM S3 Guide';
+          item.filterInfo = 'CM S3 Trend (Global)';
+          item.cmGuideProduct = guideMatch;
+        }
+      } catch (e) {
+        // Silently fall through if S3 guide table is not yet initialized
+      }
+
+      if (item.priceSource !== 'cm_s3_guide') {
+        item.status = 'needs_review';
+        item.lastPrice = null;
+        item.lastCheckDate = null;
+        item.lastCheckRelative = null;
+        item.filterInfo = defaultFilterInfo;
+      }
       if (!item.imageUrl) {
         const fallbackImg = await fetchCardImageFromDB(null, code, cleanName, item.rawSet || item.setNameDe);
         if (fallbackImg) item.imageUrl = fallbackImg;

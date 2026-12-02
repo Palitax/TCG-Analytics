@@ -8,6 +8,10 @@ import { extractCardCode, parseCardCodeComponents } from './csv-parser.js';
 import { formatCardMeta, translateCardName, translateSetName, classifyProductFromId } from './tcg-translations.js';
 import { fetchTCGPlayerPrice, getTCGPlayerSearchUrl } from './tcgplayer-service.js';
 import { saveManualPrice, removeManualPrice, fetchRemoteManualPricesIndex } from './manual-prices.js';
+import {
+  searchCardmarketGuide,
+  fetchCardmarketGuideHistory,
+} from './cardmarket-guide-service.js';
 Chart.register(...registerables);
 
 // WebKit / motion animation safety wrapper
@@ -4162,13 +4166,26 @@ async function renderAnalyticsTab(container) {
         scannedCards = scannedCards.filter(c => matchesProductTypeFilter(c.card_id, analyticsProductTypeFilter));
       }
 
-      if (scannedCards.length === 0) {
+      // Base-Layer Search: Official Cardmarket S3 Daily Price Guide (`cm_price_guide`)
+      let guideResults = [];
+      try {
+        guideResults = await searchCardmarketGuide({
+          query: activeSearchQuery,
+          tcgs: analyticsSelectedTCGs,
+          productType: analyticsProductTypeFilter,
+          limit: 36
+        });
+      } catch (err) {
+        guideResults = [];
+      }
+
+      if (scannedCards.length === 0 && guideResults.length === 0) {
         dashboard.innerHTML = `
           <div class="empty-state glass-panel" style="padding: 32px 16px;">
             <svg class="empty-state-icon" style="width: 32px; height: 32px;" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
               <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
             </svg>
-            <p style="font-size: 0.85rem; margin-top: 8px;">Keine gescannten Karten für "${activeSearchQuery}" in der Datenbank gefunden.</p>
+            <p style="font-size: 0.85rem; margin-top: 8px;">Keine Karten oder Displays für "${activeSearchQuery}" in der Datenbank gefunden.</p>
             <button id="btn-clear-search-analytics" style="margin-top: 12px; background: rgba(255,255,255,0.08); border: 1px solid var(--border-glass); color: #fff; padding: 6px 14px; border-radius: 6px; font-size: 0.78rem; cursor: pointer;">Suche zurücksetzen</button>
           </div>
         `;
@@ -4185,76 +4202,144 @@ async function renderAnalyticsTab(container) {
         return;
       }
 
-      const headerSec = document.createElement('div');
-      headerSec.style.cssText = 'display: flex; justify-content: space-between; align-items: center; width: 100%; margin-bottom: 12px; padding: 0 4px;';
-      headerSec.innerHTML = `
-        <span style="font-size: 0.9rem; font-weight: 600; color: var(--text-secondary);">Gescannte Karten (${scannedCards.length})</span>
-      `;
-      dashboard.appendChild(headerSec);
-
-      const list = document.createElement('div');
-      list.className = 'watchlist-list';
-      dashboard.appendChild(list);
-
-      for (const card of scannedCards) {
-        const priceText = card.latest_price !== null && card.latest_price !== undefined ? `${card.latest_price.toFixed(2)} €` : '-- €';
-        let diffText = '0.00%';
-        let diffClass = 'stable';
-        if (card.diff_percent < 0) {
-          diffText = `${card.diff_percent.toFixed(2)}%`;
-          diffClass = 'gain';
-        } else if (card.diff_percent > 0) {
-          diffText = `+${card.diff_percent.toFixed(2)}%`;
-          diffClass = 'loss';
-        }
-
-        const titleInfo = splitCardTitle(card.card_id, card.tcg);
-
-        const itemEl = document.createElement('div');
-        itemEl.className = 'watchlist-item-wrapper';
-        itemEl.innerHTML = `
-          <div class="watchlist-item glass-panel" data-card-id="${card.card_id}">
-            <div class="watchlist-item-img-container">
-              <img class="watchlist-item-img ${titleInfo.isSealed ? 'is-sealed' : ''}" src="${getProxiedImageUrl(card.image_url)}" loading="lazy" decoding="async" fetchpriority="low" referrerpolicy="no-referrer" onerror="handleCardImageError(this)">
-            </div>
-            <div class="watchlist-item-info">
-              <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
-                <span class="watchlist-item-tcg">${card.tcg}</span>
-                ${renderSealedTypeBadgeHtml(titleInfo)}
-              </div>
-              <span class="watchlist-item-name">${titleInfo.name}</span>
-              <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 2px;">
-                ${titleInfo.setName ? `<span style="font-size: 0.72rem; color: #a1a1aa;">📁 ${titleInfo.setName}</span>` : ''}
-                ${titleInfo.number ? `<span class="watchlist-item-number" style="margin: 0;">${titleInfo.number}</span>` : ''}
-                ${titleInfo.variant ? `<span style="font-size: 0.68rem; font-weight: 700; color: #d8b4fe; background: rgba(168, 85, 247, 0.15); border: 1px solid rgba(168, 85, 247, 0.3); padding: 1px 6px; border-radius: 4px;">${titleInfo.variant}</span>` : ''}
-              </div>
-            </div>
-            <div class="watchlist-item-price-col">
-              <span class="watchlist-item-price">${priceText}</span>
-              <span class="diff-badge ${diffClass}">${diffText}</span>
-              <a href="${getTCGPlayerSearchUrl(titleInfo, card)}" target="_blank" rel="noopener noreferrer" class="tcgplayer-link-chip" style="font-size: 0.68rem; color: #60a5fa; margin-top: 2px; text-decoration: none; display: inline-flex; align-items: center; gap: 2px; font-weight: 600;" title="Auf TCGPlayer ansehen" onclick="event.stopPropagation();">
-                TCGP ↗
-              </a>
-            </div>
-          </div>
+      if (scannedCards.length > 0) {
+        const headerSec = document.createElement('div');
+        headerSec.style.cssText = 'display: flex; justify-content: space-between; align-items: center; width: 100%; margin-bottom: 12px; padding: 0 4px;';
+        headerSec.innerHTML = `
+          <span style="font-size: 0.9rem; font-weight: 600; color: var(--text-secondary);">Gescannte Karten (${scannedCards.length})</span>
         `;
-        list.appendChild(itemEl);
+        dashboard.appendChild(headerSec);
 
-        if (card.image_url) {
-          try { localStorage.setItem(`img_cache_${card.card_id}`, card.image_url); } catch (e) {}
+        const list = document.createElement('div');
+        list.className = 'watchlist-list';
+        dashboard.appendChild(list);
+
+        for (const card of scannedCards) {
+          const priceText = card.latest_price !== null && card.latest_price !== undefined ? `${card.latest_price.toFixed(2)} €` : '-- €';
+          let diffText = '0.00%';
+          let diffClass = 'stable';
+          if (card.diff_percent < 0) {
+            diffText = `${card.diff_percent.toFixed(2)}%`;
+            diffClass = 'gain';
+          } else if (card.diff_percent > 0) {
+            diffText = `+${card.diff_percent.toFixed(2)}%`;
+            diffClass = 'loss';
+          }
+
+          const titleInfo = splitCardTitle(card.card_id, card.tcg);
+
+          const itemEl = document.createElement('div');
+          itemEl.className = 'watchlist-item-wrapper';
+          itemEl.innerHTML = `
+            <div class="watchlist-item glass-panel" data-card-id="${card.card_id}">
+              <div class="watchlist-item-img-container">
+                <img class="watchlist-item-img ${titleInfo.isSealed ? 'is-sealed' : ''}" src="${getProxiedImageUrl(card.image_url)}" loading="lazy" decoding="async" fetchpriority="low" referrerpolicy="no-referrer" onerror="handleCardImageError(this)">
+              </div>
+              <div class="watchlist-item-info">
+                <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                  <span class="watchlist-item-tcg">${card.tcg}</span>
+                  ${renderSealedTypeBadgeHtml(titleInfo)}
+                </div>
+                <span class="watchlist-item-name">${titleInfo.name}</span>
+                <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 2px;">
+                  ${titleInfo.setName ? `<span style="font-size: 0.72rem; color: #a1a1aa;">📁 ${titleInfo.setName}</span>` : ''}
+                  ${titleInfo.number ? `<span class="watchlist-item-number" style="margin: 0;">${titleInfo.number}</span>` : ''}
+                  ${titleInfo.variant ? `<span style="font-size: 0.68rem; font-weight: 700; color: #d8b4fe; background: rgba(168, 85, 247, 0.15); border: 1px solid rgba(168, 85, 247, 0.3); padding: 1px 6px; border-radius: 4px;">${titleInfo.variant}</span>` : ''}
+                </div>
+              </div>
+              <div class="watchlist-item-price-col">
+                <span class="watchlist-item-price">${priceText}</span>
+                <span class="diff-badge ${diffClass}">${diffText}</span>
+                <a href="${getTCGPlayerSearchUrl(titleInfo, card)}" target="_blank" rel="noopener noreferrer" class="tcgplayer-link-chip" style="font-size: 0.68rem; color: #60a5fa; margin-top: 2px; text-decoration: none; display: inline-flex; align-items: center; gap: 2px; font-weight: 600;" title="Auf TCGPlayer ansehen" onclick="event.stopPropagation();">
+                  TCGP ↗
+                </a>
+              </div>
+            </div>
+          `;
+          list.appendChild(itemEl);
+
+          if (card.image_url) {
+            try { localStorage.setItem(`img_cache_${card.card_id}`, card.image_url); } catch (e) {}
+          }
+
+          const cardEl = itemEl.querySelector('.watchlist-item');
+          cardEl.addEventListener('click', () => {
+            addToHistory(card.card_id, card.tcg);
+            loadCardDetails(card.card_id, card.tcg, true, card.image_url);
+          });
+
+          const imgEl = itemEl.querySelector('.watchlist-item-img');
+          if (imgEl) {
+            imgEl.addEventListener('click', (e) => {
+              e.stopPropagation();
+              showLightbox(card.image_url || '/logo.png');
+            });
+          }
         }
+      }
 
-        const cardEl = itemEl.querySelector('.watchlist-item');
-        cardEl.addEventListener('click', () => {
-          addToHistory(card.card_id, card.tcg);
-          loadCardDetails(card.card_id, card.tcg, true, card.image_url);
-        });
+      if (guideResults.length > 0) {
+        const guideHeader = document.createElement('div');
+        guideHeader.className = 'cm-guide-section-header';
+        guideHeader.style.marginTop = scannedCards.length > 0 ? '20px' : '0px';
+        guideHeader.innerHTML = `
+          <span style="font-size: 0.88rem; font-weight: 600; color: var(--text-secondary);">Cardmarket S3 Price Guide (${guideResults.length})</span>
+          <span class="cm-guide-pill">Basis-Trend · Täglich</span>
+        `;
+        dashboard.appendChild(guideHeader);
 
-        const imgEl = itemEl.querySelector('.watchlist-item-img');
-        if (imgEl) {
-          imgEl.addEventListener('click', (e) => {
-            e.stopPropagation();
-            showLightbox(card.image_url || '/logo.png');
+        const guideList = document.createElement('div');
+        guideList.className = 'watchlist-list';
+        dashboard.appendChild(guideList);
+
+        for (const gItem of guideResults) {
+          const trendVal = gItem.primary_price;
+          const priceText = trendVal !== null ? `${trendVal.toFixed(2)} €` : '-- €';
+          const lowText = gItem.low !== null && gItem.low !== undefined ? `Ab ${parseFloat(gItem.low).toFixed(2)} €` : 'Tages-Trend';
+          const sealedBadge = gItem.is_sealed
+            ? renderSealedTypeBadgeHtml({ isSealed: true, productTypeLabel: gItem.product_type_label })
+            : '';
+
+          const rowEl = document.createElement('div');
+          rowEl.className = 'watchlist-item-wrapper';
+          rowEl.innerHTML = `
+            <div class="watchlist-item glass-panel cm-guide-row" role="button" tabindex="0">
+              <div class="cm-guide-icon-box ${gItem.is_sealed ? 'is-sealed' : ''}" aria-hidden="true">
+                ${gItem.is_sealed
+                  ? `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg>`
+                  : `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 7h8"/><path d="M8 11h8"/><path d="M8 15h5"/></svg>`}
+              </div>
+              <div class="watchlist-item-info">
+                <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                  <span class="watchlist-item-tcg">${gItem.tcg}</span>
+                  ${sealedBadge}
+                  <span class="cm-guide-badge">S3 Guide</span>
+                </div>
+                <span class="watchlist-item-name">${gItem.name}</span>
+                <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 2px;">
+                  <span style="font-size: 0.72rem; color: var(--text-muted);">${gItem.category_name || gItem.product_type_label}</span>
+                  <span style="font-size: 0.7rem; color: var(--text-muted); font-variant-numeric: tabular-nums;">#${gItem.id_product}</span>
+                </div>
+              </div>
+              <div class="watchlist-item-price-col">
+                <span class="watchlist-item-price">${priceText}</span>
+                <span class="cm-guide-subprice">${lowText}</span>
+                <a href="${gItem.cardmarket_search_url}" target="_blank" rel="noopener noreferrer" class="tcgplayer-link-chip" style="font-size: 0.68rem; color: var(--text-secondary); margin-top: 2px; text-decoration: none; display: inline-flex; align-items: center; gap: 2px; font-weight: 600;" title="Auf Cardmarket öffnen" onclick="event.stopPropagation();">
+                  CM ↗
+                </a>
+              </div>
+            </div>
+          `;
+          guideList.appendChild(rowEl);
+
+          const triggerOpen = () => openCardmarketGuideDetailModal(gItem);
+          const cardBtn = rowEl.querySelector('.cm-guide-row');
+          cardBtn.addEventListener('click', triggerOpen);
+          cardBtn.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              triggerOpen();
+            }
           });
         }
       }
@@ -9023,6 +9108,216 @@ function openAddSealedProductModal(defaultTarget = 'collection', refreshContaine
   });
 
   dialog.showModal();
+}
+
+/**
+ * Detail Modal for Cardmarket Official S3 Daily Price Guide items (Singles & Sealed Displays).
+ * Displays Trend / Low / Avg7 / Avg30 / Holo-Trend and renders the daily Chart.js history
+ * collected in `cm_price_guide_history`.
+ */
+async function openCardmarketGuideDetailModal(guideItem) {
+  if (!guideItem) return;
+  document.querySelectorAll('.cm-guide-modal-backdrop').forEach((el) => el.remove());
+
+  const esc = (str) =>
+    String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+
+  const fmtEur = (val) =>
+    val !== null && val !== undefined && !isNaN(parseFloat(val))
+      ? `${parseFloat(val).toFixed(2)} €`
+      : '–';
+
+  const backdrop = document.createElement('div');
+  backdrop.className = 'cm-guide-modal-backdrop';
+
+  const sealedBadge = guideItem.is_sealed
+    ? renderSealedTypeBadgeHtml({ isSealed: true, productTypeLabel: guideItem.product_type_label })
+    : '';
+
+  const hasHolo =
+    guideItem.trend_holo !== null && guideItem.trend_holo !== undefined && !isNaN(parseFloat(guideItem.trend_holo));
+
+  backdrop.innerHTML = `
+    <div class="cm-guide-modal" role="dialog" aria-modal="true" aria-label="${esc(guideItem.name)}">
+      <div class="cm-guide-modal-header">
+        <div style="display: flex; flex-direction: column; gap: 6px; min-width: 0;">
+          <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+            <span class="watchlist-item-tcg">${esc(guideItem.tcg)}</span>
+            ${sealedBadge}
+            <span class="cm-guide-badge">S3 Price Guide</span>
+          </div>
+          <h3 class="cm-guide-modal-title">${esc(guideItem.name)}</h3>
+          <span style="font-size: 0.74rem; color: var(--text-muted);">
+            ${esc(guideItem.category_name || guideItem.product_type_label)} · ID #${esc(guideItem.id_product)} · Stand ${esc(guideItem.snapshot_date || 'heute')}
+          </span>
+        </div>
+        <button type="button" class="cm-guide-modal-close" aria-label="Schließen">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+
+      <div class="cm-guide-metrics-grid">
+        <div class="cm-guide-metric-card">
+          <span class="cm-guide-metric-label">Trend</span>
+          <span class="cm-guide-metric-val">${fmtEur(guideItem.trend)}</span>
+        </div>
+        <div class="cm-guide-metric-card">
+          <span class="cm-guide-metric-label">Ab (Low)</span>
+          <span class="cm-guide-metric-val">${fmtEur(guideItem.low)}</span>
+        </div>
+        <div class="cm-guide-metric-card">
+          <span class="cm-guide-metric-label">Ø 7 Tage</span>
+          <span class="cm-guide-metric-val">${fmtEur(guideItem.avg7)}</span>
+        </div>
+        <div class="cm-guide-metric-card">
+          <span class="cm-guide-metric-label">Ø 30 Tage</span>
+          <span class="cm-guide-metric-val">${fmtEur(guideItem.avg30)}</span>
+        </div>
+        ${hasHolo ? `
+          <div class="cm-guide-metric-card">
+            <span class="cm-guide-metric-label">Holo Trend</span>
+            <span class="cm-guide-metric-val">${fmtEur(guideItem.trend_holo)}</span>
+          </div>
+          <div class="cm-guide-metric-card">
+            <span class="cm-guide-metric-label">Holo Low</span>
+            <span class="cm-guide-metric-val">${fmtEur(guideItem.low_holo)}</span>
+          </div>
+        ` : ''}
+      </div>
+
+      <div class="cm-guide-chart-card">
+        <div style="display: flex; justify-content: space-between; align-items: center;">
+          <span style="font-size: 0.78rem; font-weight: 600; color: var(--text-secondary);">Täglicher Trend-Verlauf (S3)</span>
+          <span class="cm-guide-history-meta" style="font-size: 0.7rem; color: var(--text-muted);">Lädt Verlauf…</span>
+        </div>
+        <div class="cm-guide-chart-wrap">
+          <canvas class="cm-guide-chart-canvas"></canvas>
+        </div>
+      </div>
+
+      <div class="cm-guide-footnote">
+        Quelle: Offizieller täglicher Cardmarket S3 Price Guide (über alle Sprachen &amp; Zustände aggregiert). Für exakte DE/NM-Angebote nach Verkäuferland direkt auf Cardmarket öffnen.
+      </div>
+
+      <div class="cm-guide-modal-actions">
+        <a href="${esc(guideItem.cardmarket_search_url)}" target="_blank" rel="noopener noreferrer" class="cm-guide-btn-primary">
+          Auf Cardmarket öffnen ↗
+        </a>
+      </div>
+    </div>
+  `;
+
+  document.body.appendChild(backdrop);
+
+  let chartInstance = null;
+  const closeModal = () => {
+    if (chartInstance) {
+      chartInstance.destroy();
+      chartInstance = null;
+    }
+    document.removeEventListener('keydown', onEsc);
+    backdrop.remove();
+  };
+  const onEsc = (e) => {
+    if (e.key === 'Escape') closeModal();
+  };
+  document.addEventListener('keydown', onEsc);
+  backdrop.addEventListener('click', (e) => {
+    if (e.target === backdrop) closeModal();
+  });
+  backdrop.querySelector('.cm-guide-modal-close')?.addEventListener('click', closeModal);
+
+  const historyMetaEl = backdrop.querySelector('.cm-guide-history-meta');
+  const canvas = backdrop.querySelector('.cm-guide-chart-canvas');
+  const historyRows = await fetchCardmarketGuideHistory(guideItem.id_product, 180);
+
+  if (!document.body.contains(backdrop)) return;
+
+  const series = historyRows.length > 0
+    ? historyRows
+    : [{ snapshot_date: guideItem.snapshot_date || new Date().toISOString().slice(0, 10), trend: guideItem.trend, low: guideItem.low }];
+
+  if (historyMetaEl) {
+    historyMetaEl.textContent =
+      series.length <= 1
+        ? '1 Snapshot (wächst täglich)'
+        : `${series.length} Tage`;
+  }
+
+  if (canvas) {
+    const labels = series.map((r) => {
+      const parts = String(r.snapshot_date || '').split('-');
+      return parts.length === 3 ? `${parts[2]}.${parts[1]}.` : r.snapshot_date;
+    });
+    const trendData = series.map((r) => (r.trend !== null && r.trend !== undefined ? parseFloat(r.trend) : null));
+    const lowData = series.map((r) => (r.low !== null && r.low !== undefined ? parseFloat(r.low) : null));
+
+    chartInstance = new Chart(canvas.getContext('2d'), {
+      type: 'line',
+      data: {
+        labels,
+        datasets: [
+          {
+            label: 'Trend (€)',
+            data: trendData,
+            borderColor: '#f4f4f5',
+            backgroundColor: 'rgba(244, 244, 245, 0.08)',
+            borderWidth: 2,
+            tension: 0.25,
+            fill: true,
+            pointRadius: series.length <= 3 ? 4 : 2,
+            pointHoverRadius: 5,
+          },
+          {
+            label: 'Low (€)',
+            data: lowData,
+            borderColor: '#71717a',
+            borderDash: [4, 4],
+            borderWidth: 1.5,
+            tension: 0.25,
+            fill: false,
+            pointRadius: series.length <= 3 ? 3 : 0,
+            pointHoverRadius: 4,
+          },
+        ],
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        interaction: { mode: 'index', intersect: false },
+        plugins: {
+          legend: {
+            display: true,
+            labels: { color: '#a1a1aa', boxWidth: 10, font: { size: 11 } },
+          },
+          tooltip: {
+            callbacks: {
+              label: (ctx) => `${ctx.dataset.label}: ${ctx.parsed.y != null ? ctx.parsed.y.toFixed(2) + ' €' : '–'}`,
+            },
+          },
+        },
+        scales: {
+          x: {
+            ticks: { color: '#71717a', maxTicksLimit: 6, font: { size: 10 } },
+            grid: { color: 'rgba(255,255,255,0.04)' },
+          },
+          y: {
+            ticks: {
+              color: '#71717a',
+              font: { size: 10 },
+              callback: (v) => `${Number(v).toFixed(0)} €`,
+            },
+            grid: { color: 'rgba(255,255,255,0.05)' },
+          },
+        },
+      },
+    });
+  }
 }
 
 // Start PWA Router
