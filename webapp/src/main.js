@@ -5359,7 +5359,7 @@ function renderBulkScanTab(container) {
 
       const hasFoundPrice = hasBulkCardmarketPrice(item) && !item.isManualPrice;
       const isManualPrice = item.isManualPrice === true;
-      const priceVal = hasBulkCardmarketPrice(item) ? item.lastPrice : '';
+      const priceVal = hasBulkCardmarketPrice(item) ? Number(item.lastPrice).toFixed(2).replace('.', ',') : '';
       const checkRelative = item.lastCheckRelative || item.lastCheckDate;
       const checkDetails = checkRelative ? `${checkRelative} • ${item.filterInfo || 'Standard'}` : 'Keine DB-Daten';
       const isMatched = item.status === 'matched';
@@ -5375,19 +5375,34 @@ function renderBulkScanTab(container) {
         ? `<button type="button" class="card-set-badge assigned btn-table-set-assign" data-card-id="${item.id}" title="Aktuell in Set '${currentSet.name}'. Klicken zum Verschieben oder Entfernen.">📦 ${currentSet.name} ▾</button>`
         : `<button type="button" class="card-set-badge unassigned btn-table-set-assign" data-card-id="${item.id}" title="Zu einem Set hinzufügen">+ Set</button>`;
 
+      const priceInputStateClass = isManualPrice
+        ? 'is-manual'
+        : hasFoundPrice
+          ? 'is-db'
+          : 'is-empty';
+
       const priceCellHtml = isRefreshingThisRow
         ? `<div class="bulk-price-checking"><span class="bulk-mini-spinner" aria-hidden="true"></span><span>Prüfe CM...</span></div>`
-        : hasFoundPrice
-          ? `<div style="display: inline-flex; align-items: center; gap: 6px; color: #4ade80; font-weight: 700; font-variant-numeric: tabular-nums;">
-              <span>${formatBulkEuro(item.lastPrice)}</span>
-              ${isRecentlyUpdated ? `<span class="bulk-new-price-pill">Neu</span>` : ''}
-            </div>`
-          : `
-            <div style="display: flex; align-items: center; gap: 4px;">
-              <input type="number" step="0.01" min="0" class="form-input manual-price-input" placeholder="0.00" value="${priceVal !== '' ? priceVal : ''}" aria-label="Manueller Cardmarket Preis für ${nameDe}" style="width: 70px; padding: 4px 6px; font-size: 0.8rem; background: rgba(0,0,0,0.35); border: 1px solid ${isManualPrice ? 'rgba(34, 197, 94, 0.6)' : 'rgba(255,255,255,0.18)'}; color: #4ade80; font-weight: 700; border-radius: 6px;" title="Manueller Cardmarket Preis" />
-              <span style="color: #94a3b8; font-size: 0.8rem; font-weight: 600;">€</span>
+        : `
+          <div class="bulk-price-edit-wrap">
+            <div class="bulk-price-input-group ${priceInputStateClass}">
+              <input
+                type="text"
+                inputmode="decimal"
+                autocomplete="off"
+                class="form-input manual-price-input ${priceInputStateClass}"
+                placeholder="0,00"
+                value="${priceVal}"
+                data-initial-price="${hasBulkCardmarketPrice(item) ? Number(item.lastPrice).toFixed(2) : ''}"
+                aria-label="Cardmarket Preis für ${nameDe} (klicken zum Überschreiben)"
+                title="${isManualPrice ? 'Manuell überschriebener CM-Preis (klicken zum Ändern)' : hasFoundPrice ? 'CM-Preis aus DB (klicken zum manuellen Überschreiben)' : 'CM-Preis manuell eintragen'}"
+              />
+              <span class="bulk-price-currency">€</span>
             </div>
-          `;
+            ${isManualPrice ? `<button type="button" class="btn-reset-manual-price" title="Manuellen Preis entfernen & wieder DB-Preis laden" aria-label="Manuellen Preis zurücksetzen">↺</button>` : ''}
+            ${isRecentlyUpdated ? `<span class="bulk-new-price-pill">Neu</span>` : ''}
+          </div>
+        `;
 
       const origIdx = item.originalIndex !== undefined ? item.originalIndex : index + 1;
 
@@ -5416,8 +5431,8 @@ function renderBulkScanTab(container) {
           ${priceCellHtml}
           ${item.tcgplayerPrice ? `<div style="font-size: 0.72rem; color: #60a5fa; font-weight: 600; margin-top: 2px;">$ ${Number(item.tcgplayerPrice).toFixed(2)} (USD)</div>` : ''}
         </td>
-        <td style="color: #94a3b8; font-size: 0.85rem;">${checkDetails}</td>
-        <td>
+        <td class="bulk-check-details-cell" style="color: #94a3b8; font-size: 0.85rem;">${checkDetails}</td>
+        <td class="bulk-status-cell">
           <span class="status-badge ${isMatched ? 'matched' : 'needs_review'}" style="display: inline-flex; align-items: center; gap: 6px;">
             <span style="display: inline-block; width: 6px; height: 6px; border-radius: 50%; background-color: ${isMatched ? '#22c55e' : '#a1a1aa'};"></span>
             ${isMatched ? 'In DB' : 'Nicht in DB'}
@@ -5624,68 +5639,152 @@ function renderBulkScanTab(container) {
       }
 
       const manualPriceInput = tr.querySelector('.manual-price-input');
-      if (manualPriceInput) {
-        manualPriceInput.addEventListener('input', (e) => {
-          const raw = e.target.value.trim().replace(',', '.');
-          const codeKey = (item.detectedCode || item.rawCode || item.detectedName || item.rawName || '').trim();
-          if (raw === '') {
-            item.lastPrice = null;
-            item.isManualPrice = false;
-            item.lastCheckRelative = null;
-            item.filterInfo = null;
-            manualPriceInput.style.borderColor = 'rgba(255,255,255,0.18)';
-            if (codeKey) removeManualPrice(codeKey);
-          } else {
-            const parsedPrice = parseFloat(raw);
-            if (!isNaN(parsedPrice) && parsedPrice >= 0) {
-              item.lastPrice = parsedPrice;
-              item.isManualPrice = true;
-              item.status = 'matched';
-              item.lastCheckRelative = 'Manuell';
-              item.filterInfo = 'Manuell hinterlegt';
-              manualPriceInput.style.borderColor = 'rgba(34, 197, 94, 0.6)';
-              if (codeKey) {
-                saveManualPrice(codeKey, parsedPrice, {
-                  name: item.detectedName || item.rawName,
-                  set: item.setNameDe || item.rawSet,
-                  tcg: item.tcg,
-                  language: item.rawLanguage,
-                  condition: item.rawCondition,
-                  cardmarket_url: item.cardDetails?.cardmarket_url
-                });
-              }
-            }
+      const btnResetManualPrice = tr.querySelector('.btn-reset-manual-price');
+      const checkDetailsCell = tr.querySelector('.bulk-check-details-cell');
+      const statusCell = tr.querySelector('.bulk-status-cell');
+      const codeKeyForPrice = (item.detectedCode || item.rawCode || item.detectedName || item.rawName || '').trim();
+
+      const syncBulkRowStatusCells = () => {
+        if (checkDetailsCell) {
+          const rel = item.lastCheckRelative || item.lastCheckDate;
+          checkDetailsCell.textContent = rel ? `${rel} • ${item.filterInfo || 'Standard'}` : 'Keine DB-Daten';
+        }
+        if (statusCell) {
+          const matchedNow = item.status === 'matched';
+          statusCell.innerHTML = `
+            <span class="status-badge ${matchedNow ? 'matched' : 'needs_review'}" style="display: inline-flex; align-items: center; gap: 6px;">
+              <span style="display: inline-block; width: 6px; height: 6px; border-radius: 50%; background-color: ${matchedNow ? '#22c55e' : '#a1a1aa'};"></span>
+              ${matchedNow ? 'In DB' : 'Nicht in DB'}
+            </span>
+          `;
+        }
+      };
+
+      if (btnResetManualPrice) {
+        btnResetManualPrice.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          btnResetManualPrice.disabled = true;
+          if (codeKeyForPrice) {
+            await removeManualPrice(codeKeyForPrice);
           }
-          updatePipelineSummaryAndFilters(bulkScannerInstance.scanItems || []);
+          item.isManualPrice = false;
+          item.lastPrice = null;
+          item.lastCheckDate = null;
+          item.lastCheckRelative = null;
+          item.filterInfo = null;
+          await bulkScannerInstance.enrichItemWithMarketData(item);
+          renderResults(bulkScannerInstance.scanItems || []);
+          showToast(`Manueller Preis für ${nameDe} zurückgesetzt.`);
+          if (activeStreamQueue && activeStreamQueue.length > 0) {
+            pushNewStreamQueue(bulkScannerInstance.scanItems, {
+              index: streamOverlayInstance?.currentIndex ?? activeStreamIndex ?? 0,
+              silentToast: true
+            }).catch(() => {});
+          }
+        });
+      }
+
+      if (manualPriceInput) {
+        manualPriceInput.addEventListener('focus', () => {
+          manualPriceInput.select();
         });
 
-        manualPriceInput.addEventListener('change', (e) => {
-          const raw = e.target.value.trim().replace(',', '.');
-          const codeKey = (item.detectedCode || item.rawCode || item.detectedName || item.rawName || '').trim();
-          if (raw !== '') {
-            const parsedPrice = parseFloat(raw);
-            if (!isNaN(parsedPrice) && parsedPrice >= 0) {
-              item.lastPrice = parsedPrice;
-              item.isManualPrice = true;
-              item.status = 'matched';
-              item.lastCheckRelative = 'Manuell';
-              item.filterInfo = 'Manuell hinterlegt';
-              manualPriceInput.value = parsedPrice.toFixed(2);
-              if (codeKey) {
-                saveManualPrice(codeKey, parsedPrice, {
-                  name: item.detectedName || item.rawName,
-                  set: item.setNameDe || item.rawSet,
-                  tcg: item.tcg,
-                  language: item.rawLanguage,
-                  condition: item.rawCondition,
-                  cardmarket_url: item.cardDetails?.cardmarket_url
-                });
-              }
-            }
-          } else {
-            item.status = 'needs_review';
+        manualPriceInput.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' && !e.isComposing) {
+            e.preventDefault();
+            manualPriceInput.blur();
+          } else if (e.key === 'Escape') {
+            const orig = manualPriceInput.dataset.initialPrice || '';
+            manualPriceInput.value = orig ? orig.replace('.', ',') : '';
+            manualPriceInput.blur();
           }
+        });
+
+        manualPriceInput.addEventListener('input', (e) => {
+          const raw = e.target.value.trim().replace(/[^0-9,\.]/g, '').replace(',', '.');
+          if (raw === '') {
+            item.lastPrice = null;
+            updatePipelineSummaryAndFilters(bulkScannerInstance.scanItems || []);
+            return;
+          }
+          const parsedPrice = parseFloat(raw);
+          if (!isNaN(parsedPrice) && parsedPrice >= 0) {
+            item.lastPrice = parsedPrice;
+            updatePipelineSummaryAndFilters(bulkScannerInstance.scanItems || []);
+          }
+        });
+
+        manualPriceInput.addEventListener('change', async (e) => {
+          const raw = e.target.value.trim().replace(/[^0-9,\.]/g, '').replace(',', '.');
+          const initialStr = manualPriceInput.dataset.initialPrice || '';
+
+          if (raw === '') {
+            if (item.isManualPrice && codeKeyForPrice) {
+              await removeManualPrice(codeKeyForPrice);
+            }
+            item.lastPrice = null;
+            item.isManualPrice = false;
+            item.lastCheckDate = null;
+            item.lastCheckRelative = null;
+            item.filterInfo = null;
+            item.status = 'needs_review';
+            await bulkScannerInstance.enrichItemWithMarketData(item);
+            renderResults(bulkScannerInstance.scanItems || []);
+            return;
+          }
+
+          const parsedPrice = parseFloat(raw);
+          if (isNaN(parsedPrice) || parsedPrice < 0) {
+            manualPriceInput.value = initialStr ? initialStr.replace('.', ',') : '';
+            item.lastPrice = initialStr ? parseFloat(initialStr) : null;
+            updatePipelineSummaryAndFilters(bulkScannerInstance.scanItems || []);
+            return;
+          }
+
+          const formattedDot = parsedPrice.toFixed(2);
+          manualPriceInput.value = formattedDot.replace('.', ',');
+
+          // Avoid converting an untouched DB price into a manual override if the value didn't change
+          if (!item.isManualPrice && initialStr !== '' && formattedDot === initialStr) {
+            item.lastPrice = parsedPrice;
+            updatePipelineSummaryAndFilters(bulkScannerInstance.scanItems || []);
+            return;
+          }
+
+          item.lastPrice = parsedPrice;
+          item.isManualPrice = true;
+          item.priceSource = 'manual';
+          item.status = 'matched';
+          item.lastCheckRelative = 'Manuell';
+          item.filterInfo = 'Manuell hinterlegt';
+          manualPriceInput.dataset.initialPrice = formattedDot;
+
+          if (codeKeyForPrice) {
+            saveManualPrice(codeKeyForPrice, parsedPrice, {
+              name: item.detectedName || item.rawName,
+              set: item.setNameDe || item.rawSet,
+              tcg: item.tcg,
+              language: item.rawLanguage,
+              condition: item.rawCondition,
+              cardmarket_url: item.cardDetails?.cardmarket_url
+            });
+          }
+
+          syncBulkRowStatusCells();
           updatePipelineSummaryAndFilters(bulkScannerInstance.scanItems || []);
+
+          // Re-render to display the manual accent + reset button cleanly if it was previously DB/empty
+          const groupEl = tr.querySelector('.bulk-price-input-group');
+          if (groupEl && !groupEl.classList.contains('is-manual')) {
+            renderResults(bulkScannerInstance.scanItems || []);
+          }
+
+          if (activeStreamQueue && activeStreamQueue.length > 0) {
+            pushNewStreamQueue(bulkScannerInstance.scanItems, {
+              index: streamOverlayInstance?.currentIndex ?? activeStreamIndex ?? 0,
+              silentToast: true
+            }).catch(() => {});
+          }
         });
       }
 

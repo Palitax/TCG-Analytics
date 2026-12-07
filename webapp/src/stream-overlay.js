@@ -1,5 +1,6 @@
 import { getGermanCardDetails, formatCardMeta, resolveOverlayNames } from './tcg-translations.js';
 import { extractCardCode, parseCardCodeComponents } from './csv-parser.js';
+import { saveManualPrice, removeManualPrice } from './manual-prices.js';
 import {
   DEFAULT_WHATNOT_SETTINGS,
   WHATNOT_PRESETS,
@@ -198,6 +199,7 @@ export class StreamOverlay {
     this.currentInputPrice = '';
     this.whatnotSettings = loadWhatnotSettings();
     this.isEditingBuyIn = false;
+    this.isEditingCm = false;
     this.syncStatus = 'idle'; // 'idle' | 'syncing' | 'synced' | 'error'
     this.syncStatusText = '';
     this.onProgress = options.onProgress || null;
@@ -372,6 +374,7 @@ export class StreamOverlay {
     this.currentIndex = safeIndex;
     this.isListOpen = false;
     this.isEditingBuyIn = false;
+    this.isEditingCm = false;
     this.searchTerm = '';
     const activeCard = this.queue[this.currentIndex];
     this.currentInputPrice = (activeCard && activeCard.soldPrice != null) ? String(activeCard.soldPrice).replace('.', ',') : '';
@@ -384,6 +387,7 @@ export class StreamOverlay {
     this.currentIndex = index;
     this.isListOpen = false;
     this.isEditingBuyIn = false;
+    this.isEditingCm = false;
     const targetCard = this.queue[this.currentIndex];
     this.currentInputPrice = (targetCard && targetCard.soldPrice != null) ? String(targetCard.soldPrice).replace('.', ',') : '';
     this.render();
@@ -392,6 +396,7 @@ export class StreamOverlay {
 
   startEditBuyIn() {
     if (this.currentIndex >= this.queue.length) return;
+    this.isEditingCm = false;
     this.isEditingBuyIn = true;
     this.render();
     const buyInInput = this.container?.querySelector('#so-buyin-input');
@@ -424,6 +429,63 @@ export class StreamOverlay {
 
   cancelEditBuyIn() {
     this.isEditingBuyIn = false;
+    this.render();
+  }
+
+  startEditCmPrice() {
+    if (this.currentIndex >= this.queue.length) return;
+    this.isEditingBuyIn = false;
+    this.isEditingCm = true;
+    this.render();
+    const cmInput = this.container?.querySelector('#so-cm-input');
+    if (cmInput) {
+      cmInput.focus();
+      cmInput.select();
+    }
+  }
+
+  saveCmPriceInput(rawValue) {
+    if (this.currentIndex >= this.queue.length) return;
+    const currentCard = this.queue[this.currentIndex];
+    const parsed = parseLocalizedNumber(rawValue);
+    const codeKey = (currentCard.detectedCode || currentCard.rawCode || currentCard.detectedName || currentCard.rawName || '').trim();
+
+    if (parsed !== null && parsed >= 0) {
+      const rounded = Math.round(parsed * 100) / 100;
+      currentCard.lastPrice = rounded;
+      currentCard.isManualPrice = true;
+      currentCard.priceSource = 'manual';
+      currentCard.status = 'matched';
+      currentCard.lastCheckRelative = 'Manuell';
+      currentCard.filterInfo = 'Manuell hinterlegt';
+      if (codeKey) {
+        saveManualPrice(codeKey, rounded, {
+          name: currentCard.detectedName || currentCard.rawName,
+          set: currentCard.setNameDe || currentCard.rawSet,
+          tcg: currentCard.tcg,
+          language: currentCard.rawLanguage,
+          condition: currentCard.rawCondition,
+          cardmarket_url: currentCard.cardDetails?.cardmarket_url
+        });
+      }
+    } else {
+      currentCard.lastPrice = null;
+      currentCard.isManualPrice = false;
+      currentCard.lastCheckRelative = null;
+      currentCard.filterInfo = null;
+      currentCard.status = 'needs_review';
+      if (codeKey) {
+        removeManualPrice(codeKey);
+      }
+    }
+
+    this.isEditingCm = false;
+    this.render();
+    if (this.onChange) this.onChange(this.queue, this.currentIndex);
+  }
+
+  cancelEditCmPrice() {
+    this.isEditingCm = false;
     this.render();
   }
 
@@ -595,6 +657,7 @@ export class StreamOverlay {
       }
       const nextCard = this.queue[this.currentIndex];
       this.isEditingBuyIn = false;
+      this.isEditingCm = false;
       this.currentInputPrice = (nextCard && nextCard.soldPrice != null) ? String(nextCard.soldPrice).replace('.', ',') : '';
 
       this.render();
@@ -625,6 +688,7 @@ export class StreamOverlay {
       }
       const prevCard = this.queue[this.currentIndex];
       this.isEditingBuyIn = false;
+      this.isEditingCm = false;
       this.currentInputPrice = (prevCard && prevCard.soldPrice != null) ? String(prevCard.soldPrice).replace('.', ',') : '';
 
       this.render();
@@ -677,6 +741,7 @@ export class StreamOverlay {
       }
       const nextCard = this.queue[this.currentIndex];
       this.isEditingBuyIn = false;
+      this.isEditingCm = false;
       this.currentInputPrice = (nextCard && nextCard.soldPrice != null) ? String(nextCard.soldPrice).replace('.', ',') : '';
 
       this.render();
@@ -1381,17 +1446,28 @@ export class StreamOverlay {
                 </div>
               ` : ''}
 
-              <div class="so-kpi-card is-cm">
+              <div class="so-kpi-card is-cm ${this.isEditingCm ? 'is-editing' : ''}">
                 <div class="so-kpi-top">
                   <span class="so-kpi-eyebrow">Cardmarket (CM)</span>
                   <span class="so-kpi-check-time" title="Letzter Preis-Check">${checkDisplay}</span>
                 </div>
-                <div class="so-kpi-value ${hasPrice ? 'is-emerald' : 'is-empty'}">${priceDisplay}</div>
-                <div class="so-kpi-sub">
-                  ${metrics.netAtCm !== null
-                    ? `<span class="so-kpi-sub-muted">Bei CM netto: <strong>${formatEuro(metrics.netAtCm)}</strong></span>`
-                    : `<span class="so-kpi-sub-muted">Kein CM-Preis in DB</span>`}
-                </div>
+                ${this.isEditingCm ? `
+                  <div class="so-buyin-edit-row">
+                    <span class="so-buyin-currency">€</span>
+                    <input type="text" id="so-cm-input" class="so-buyin-input" inputmode="decimal" value="${hasPrice ? Number(currentCard.lastPrice).toFixed(2).replace('.', ',') : ''}" placeholder="0,00" autocomplete="off" aria-label="Cardmarket Preis in Euro" />
+                    <button type="button" class="so-buyin-action-btn is-save" id="so-cm-save-btn" title="Speichern">✓</button>
+                    <button type="button" class="so-buyin-action-btn is-cancel" id="so-cm-cancel-btn" title="Abbrechen">✕</button>
+                  </div>
+                ` : `
+                  <button type="button" class="so-buyin-display-btn" id="so-cm-edit-trigger" title="Cardmarket-Preis manuell überschreiben">
+                    <span class="so-kpi-value ${hasPrice ? 'is-emerald' : 'is-empty'}">${priceDisplay}</span>
+                    <span class="so-kpi-sub">
+                      ${metrics.netAtCm !== null
+                        ? `<span class="so-kpi-sub-muted">Netto: <strong>${formatEuro(metrics.netAtCm)}</strong> • Tippen zum Ändern</span>`
+                        : `<span class="so-kpi-sub-muted">+ CM-Preis manuell eintragen</span>`}
+                    </span>
+                  </button>
+                `}
               </div>
 
               <div class="so-kpi-card is-whatnot ${isMinAboveCm ? 'is-alert' : ''}">
@@ -1540,6 +1616,45 @@ export class StreamOverlay {
         } else if (e.code === 'Escape') {
           e.preventDefault();
           this.cancelEditBuyIn();
+        }
+      });
+    }
+
+    const cmEditTrigger = this.container.querySelector('#so-cm-edit-trigger');
+    if (cmEditTrigger) {
+      cmEditTrigger.addEventListener('click', () => this.startEditCmPrice());
+    }
+
+    const cmInput = this.container.querySelector('#so-cm-input');
+    const cmSaveBtn = this.container.querySelector('#so-cm-save-btn');
+    const cmCancelBtn = this.container.querySelector('#so-cm-cancel-btn');
+
+    if (cmSaveBtn && cmInput) {
+      cmSaveBtn.addEventListener('click', () => this.saveCmPriceInput(cmInput.value));
+    }
+    if (cmCancelBtn) {
+      cmCancelBtn.addEventListener('click', () => this.cancelEditCmPrice());
+    }
+    if (cmInput) {
+      cmInput.addEventListener('input', (e) => {
+        let clean = e.target.value.replace(/[^0-9,\.]/g, '').replace('.', ',');
+        const commaIdx = clean.indexOf(',');
+        if (commaIdx !== -1) {
+          clean = clean.slice(0, commaIdx + 1) + clean.slice(commaIdx + 1).replace(/,/g, '');
+          const parts = clean.split(',');
+          if (parts[1].length > 2) {
+            clean = parts[0] + ',' + parts[1].slice(0, 2);
+          }
+        }
+        cmInput.value = clean;
+      });
+      cmInput.addEventListener('keydown', (e) => {
+        if (e.code === 'Enter' && !e.isComposing) {
+          e.preventDefault();
+          this.saveCmPriceInput(cmInput.value);
+        } else if (e.code === 'Escape') {
+          e.preventDefault();
+          this.cancelEditCmPrice();
         }
       });
     }
