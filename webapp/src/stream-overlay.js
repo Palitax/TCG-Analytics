@@ -203,6 +203,7 @@ export class StreamOverlay {
     this.onProgress = options.onProgress || null;
     this.onChange = options.onChange || null;
     this.onSyncRequest = options.onSyncRequest || null;
+    this.onOpenExternalCm = options.onOpenExternalCm || null;
     this.keyListener = null;
 
     this.bindKeyboardShortcuts();
@@ -1031,6 +1032,13 @@ export class StreamOverlay {
 
   renderListDrawerHtml(totalCards, stats) {
     const q = (this.searchTerm || '').toLowerCase().trim();
+    const pipelineCmTotal = this.queue.reduce((acc, card) => {
+      const p = card && card.lastPrice !== null && card.lastPrice !== undefined && !isNaN(Number(card.lastPrice))
+        ? Number(card.lastPrice)
+        : 0;
+      const qty = Math.max(1, parseInt(card?.quantity, 10) || 1);
+      return acc + p * qty;
+    }, 0);
     const filtered = this.queue.map((card, idx) => ({ card, originalIndex: idx })).filter(({ card, originalIndex }) => {
       if (!q) return true;
       const resolved = resolveOverlayNames(card);
@@ -1051,7 +1059,7 @@ export class StreamOverlay {
               <div>
                 <h2 style="font-size: 1.1rem; font-weight: 700; color: #ffffff; margin: 0;">Karten-Übersicht</h2>
                 <div style="font-size: 0.75rem; color: #a1a1aa;">
-                  ${stats.soldCount} von ${totalCards} verkauft • Ø ${stats.soldCount > 0 ? stats.avgPrice.toFixed(2).replace('.', ',') + ' €' : '—'}
+                  ${stats.soldCount} von ${totalCards} verkauft • Pipeline CM: <strong style="color: #4ade80;">${formatEuro(pipelineCmTotal)}</strong>
                 </div>
               </div>
             </div>
@@ -1331,7 +1339,7 @@ export class StreamOverlay {
                 ` : ''}
               </div>
               <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
-                <a href="${cmUrl}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm">
+                <a href="${cmUrl}" target="_blank" rel="noopener noreferrer" id="so-cm-external-link" class="btn btn-secondary btn-sm">
                   Cardmarket ↗
                 </a>
               </div>
@@ -1594,6 +1602,20 @@ export class StreamOverlay {
     const inputClear = this.container.querySelector('#so-input-clear');
     if (inputClear) {
       inputClear.addEventListener('click', () => this.handleKeypadInput('clear'));
+    }
+
+    const cmExternalLink = this.container.querySelector('#so-cm-external-link');
+    if (cmExternalLink) {
+      const notifyExternalCm = () => {
+        const currentCard = this.queue[this.currentIndex];
+        if (currentCard && this.onOpenExternalCm) {
+          this.onOpenExternalCm(currentCard);
+        }
+      };
+      cmExternalLink.addEventListener('click', notifyExternalCm);
+      cmExternalLink.addEventListener('auxclick', (e) => {
+        if (e.button === 1) notifyExternalCm();
+      });
     }
 
     // Direct input on the display field

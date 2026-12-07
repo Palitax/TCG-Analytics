@@ -44,6 +44,284 @@ const STREAM_CLIENT_ID = `client_${Date.now()}_${Math.random().toString(36).slic
 let streamOverlayInstance = null;
 let bulkScannerInstance = new BulkScanner();
 let setBuilderInstance = new SetBuilder();
+let bulkScanPriceFilter = 'all'; // 'all' | 'no-cm-price' | 'has-cm-price'
+const bulkPendingCmRefreshMap = new Map(); // itemId -> { item, openedAt, cardCode }
+const bulkRefreshingIds = new Set(); // itemIds currently refreshing on focus return
+const bulkRecentlyRefreshedIds = new Set(); // itemIds recently updated via auto-refresh
+const bulkReceivedCmScanByItemId = new Map(); // itemId -> scanEvent from extension
+let latestExternalCmScanEvent = null;
+let lastProcessedExternalCmTs = 0;
+let isBulkExternalAutoRefreshing = false;
+let activeBulkScanRefreshRenderer = null;
+let activeBulkScanStatusUpdater = null;
+let streamPendingCmRefreshItem = null; // { item, openedAt, cardCode }
+
+function hasBulkCardmarketPrice(item) {
+  return Boolean(item && item.lastPrice !== null && item.lastPrice !== undefined && !isNaN(Number(item.lastPrice)));
+}
+
+function formatBulkEuro(value) {
+  const num = Number(value);
+  if (!isFinite(num)) return '0,00 €';
+  return `${num.toFixed(2).replace('.', ',')} €`;
+}
+
+function calculateBulkPipelineStats(items = []) {
+  let totalValue = 0;
+  let totalUnits = 0;
+  let pricedCount = 0;
+  let pricedUnits = 0;
+  let missingCount = 0;
+
+  items.forEach((item) => {
+    const qty = Math.max(1, parseInt(item.quantity, 10) || 1);
+    totalUnits += qty;
+    if (hasBulkCardmarketPrice(item)) {
+      totalValue += Number(item.lastPrice) * qty;
+      pricedCount += 1;
+      pricedUnits += qty;
+    } else {
+      missingCount += 1;
+    }
+  });
+
+  const totalCards = items.length;
+  const avgPriced = pricedUnits > 0 ? totalValue / pricedUnits : 0;
+  const avgOverall = totalUnits > 0 ? totalValue / totalUnits : 0;
+  const coveragePct = totalCards > 0 ? Math.round((pricedCount / totalCards) * 100) : 0;
+
+  return {
+    totalCards,
+    totalUnits,
+    totalValue,
+    pricedCount,
+    missingCount,
+    avgPriced,
+    avgOverall,
+    coveragePct
+  };
+}
+
+function normalizeBulkCodeToken(code) {
+  return String(code || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+}
+
+function doesCmEventMatchBulkItem(scanEvent, item) {
+  if (!scanEvent || !item) return false;
+  if (scanEvent.bulkItemId && item.id && scanEvent.bulkItemId === item.id) return true;
+  if (scanEvent.cardId && item.cardDetails?.cardmarket_url) {
+    const normEv = String(scanEvent.cardId).replace(/^\/+/, '').toLowerCase();
+    const normItem = String(item.cardDetails.cardmarket_url).replace(/^\/+/, '').toLowerCase();
+    if (normEv && normItem && normEv === normItem) return true;
+  }
+  if (scanEvent.cardCode) {
+    const normEvCode = normalizeBulkCodeToken(scanEvent.cardCode);
+    const normItemCode = normalizeBulkCodeToken(item.detectedCode || item.rawCode);
+    if (normEvCode && normItemCode && normEvCode === normItemCode) return true;
+  }
+  return false;
+}
+
+async function refreshBulkItemsFromExternalCm({ triggerEvent = null, fromFocusReturn = false } = {}) {
+  const items = bulkScannerInstance?.scanItems;
+  if (!Array.isArray(items) || items.length === 0) return;
+  if (isBulkExternalAutoRefreshing) return;
+
+  // Give a brief tick on focus return so TCG_TRACKER_GET_LAST_CM_SCAN reply can arrive first
+  if (fromFocusReturn) {
+    await new Promise((r) => setTimeout(r, 180));
+  }
+
+  const candidateMap = new Map();
+
+  // 1. All items explicitly opened via "CM ↗"
+  for (const [itemId, entry] of bulkPendingCmRefreshMap.entries()) {
+    const liveItem = items.find((it) => it.id === itemId) || entry.item;
+    if (liveItem) {
+      candidateMap.set(liveItem.id, {
+        item: liveItem,
+        openedAt: entry.openedAt || 0,
+        cardCode: entry.cardCode || ''
+      });
+    }
+  }
+
+  // 2. Also match any freshly completed CM scan event from the extension (even if opened manually)
+  const freshEvent =
+    triggerEvent ||
+    (latestExternalCmScanEvent &&
+      latestExternalCmScanEvent.ts > lastProcessedExternalCmTs &&
+      (Date.now() - latestExternalCmScanEvent.ts) < 3 * 60 * 1000
+      ? latestExternalCmScanEvent
+      : null);
+
+  if (freshEvent) {
+    const matchedItem = items.find((it) => doesCmEventMatchBulkItem(freshEvent, it));
+    if (matchedItem && !candidateMap.has(matchedItem.id)) {
+      candidateMap.set(matchedItem.id, {
+        item: matchedItem,
+        openedAt: freshEvent.ts - 60000,
+        cardCode: freshEvent.cardCode || matchedItem.detectedCode || ''
+      });
+    }
+  }
+
+  if (candidateMap.size === 0) return;
+
+  isBulkExternalAutoRefreshing = true;
+  const candidates = Array.from(candidateMap.values());
+  candidates.forEach((c) => bulkRefreshingIds.add(c.item.id));
+  activeBulkScanStatusUpdater?.('checking', candidates.length);
+  activeBulkScanRefreshRenderer?.();
+
+  const updatedItems = [];
+
+  try {
+    for (const entry of candidates) {
+      const { item, openedAt } = entry;
+      const prevPrice = hasBulkCardmarketPrice(item) ? Number(item.lastPrice) : null;
+      const prevStatus = item.status;
+      const prevDate = item.lastCheckDate;
+
+      const findEventForEntry = () => {
+        const direct = bulkReceivedCmScanByItemId.get(item.id);
+        if (direct && direct.ts >= openedAt - 5000) return direct;
+        if (freshEvent && doesCmEventMatchBulkItem(freshEvent, item) && freshEvent.ts >= openedAt - 5000) {
+          return freshEvent;
+        }
+        if (
+          latestExternalCmScanEvent &&
+          doesCmEventMatchBulkItem(latestExternalCmScanEvent, item) &&
+          latestExternalCmScanEvent.ts >= openedAt - 5000
+        ) {
+          return latestExternalCmScanEvent;
+        }
+        return null;
+      };
+
+      const checkOnce = async () => {
+        const matchedEv = findEventForEntry();
+        await bulkScannerInstance.enrichItemWithMarketData(item);
+
+        const dbHasPrice = hasBulkCardmarketPrice(item);
+        const dbIsS3Fallback = item.priceSource === 'cm_s3_guide';
+
+        // If the extension just scanned a live Cardmarket price for this card and DB lookup didn't match (or only hit S3 fallback),
+        // apply the live extension scan directly so the exact price displays immediately.
+        if (matchedEv && matchedEv.price !== null && matchedEv.price !== undefined) {
+          const evPrice = Number(matchedEv.price);
+          const needsDirectApply =
+            !dbHasPrice ||
+            dbIsS3Fallback ||
+            (prevPrice !== null && Math.abs(Number(item.lastPrice) - evPrice) > 0.004 && Math.abs(Number(item.lastPrice) - prevPrice) <= 0.004);
+          if (needsDirectApply) {
+            await bulkScannerInstance.applyExternalCmScan(item, matchedEv);
+          }
+          if (matchedEv.ts > lastProcessedExternalCmTs) {
+            lastProcessedExternalCmTs = matchedEv.ts;
+          }
+        }
+      };
+
+      await checkOnce();
+
+      // Single quick retry if user closed CM tab while the Supabase upload was still in flight
+      const resolvedAfterFirst =
+        hasBulkCardmarketPrice(item) &&
+        (prevPrice === null ||
+          Math.abs(Number(item.lastPrice) - prevPrice) > 0.004 ||
+          item.lastCheckDate !== prevDate ||
+          prevStatus !== item.status);
+
+      if (!resolvedAfterFirst && fromFocusReturn) {
+        await new Promise((r) => setTimeout(r, 850));
+        await checkOnce();
+      }
+
+      const nowHasPrice = hasBulkCardmarketPrice(item);
+      const changed =
+        nowHasPrice &&
+        (prevPrice === null ||
+          Math.abs(Number(item.lastPrice) - prevPrice) > 0.004 ||
+          item.lastCheckDate !== prevDate ||
+          prevStatus !== item.status);
+
+      if (changed) {
+        bulkRecentlyRefreshedIds.add(item.id);
+        updatedItems.push(item);
+      }
+
+      bulkPendingCmRefreshMap.delete(item.id);
+      bulkRefreshingIds.delete(item.id);
+      bulkReceivedCmScanByItemId.delete(item.id);
+    }
+  } catch (err) {
+    console.warn('Auto-refresh after external CM return failed:', err);
+  } finally {
+    candidates.forEach((c) => {
+      bulkRefreshingIds.delete(c.item.id);
+      bulkPendingCmRefreshMap.delete(c.item.id);
+    });
+    isBulkExternalAutoRefreshing = false;
+    activeBulkScanStatusUpdater?.('idle', bulkPendingCmRefreshMap.size);
+    activeBulkScanRefreshRenderer?.();
+  }
+
+  if (updatedItems.length === 1) {
+    const u = updatedItems[0];
+    const label = u.nameDe || u.detectedName || u.rawName || u.detectedCode || 'Karte';
+    showToast(`CM-Preis geladen: ${label} → ${formatBulkEuro(u.lastPrice)}`);
+  } else if (updatedItems.length > 1) {
+    showToast(`${updatedItems.length} CM-Preise automatisch aktualisiert!`);
+  }
+
+  if (updatedItems.length > 0 && activeStreamQueue && activeStreamQueue.length > 0) {
+    pushNewStreamQueue(bulkScannerInstance.scanItems, {
+      index: streamOverlayInstance?.currentIndex ?? activeStreamIndex ?? 0,
+      silentToast: true
+    }).catch(() => {});
+  }
+}
+
+async function refreshStreamItemFromExternalCm(triggerEvent = null) {
+  if (!streamPendingCmRefreshItem || !streamOverlayInstance) return;
+  const { item, openedAt } = streamPendingCmRefreshItem;
+  streamPendingCmRefreshItem = null;
+
+  await new Promise((r) => setTimeout(r, 180));
+  const prevPrice = hasBulkCardmarketPrice(item) ? Number(item.lastPrice) : null;
+
+  const checkOnce = async () => {
+    await bulkScannerInstance.enrichItemWithMarketData(item);
+    const ev =
+      (triggerEvent && doesCmEventMatchBulkItem(triggerEvent, item) && triggerEvent.ts >= openedAt - 5000
+        ? triggerEvent
+        : null) ||
+      (latestExternalCmScanEvent &&
+        doesCmEventMatchBulkItem(latestExternalCmScanEvent, item) &&
+        latestExternalCmScanEvent.ts >= openedAt - 5000
+        ? latestExternalCmScanEvent
+        : null);
+    if (ev && ev.price != null && (!hasBulkCardmarketPrice(item) || item.priceSource === 'cm_s3_guide')) {
+      await bulkScannerInstance.applyExternalCmScan(item, ev);
+    }
+  };
+
+  await checkOnce();
+  if (!hasBulkCardmarketPrice(item) || (prevPrice !== null && Math.abs(Number(item.lastPrice) - prevPrice) <= 0.004)) {
+    await new Promise((r) => setTimeout(r, 850));
+    await checkOnce();
+  }
+
+  if (hasBulkCardmarketPrice(item) && (prevPrice === null || Math.abs(Number(item.lastPrice) - prevPrice) > 0.004)) {
+    streamOverlayInstance.render();
+    const label = item.nameDe || item.detectedName || item.rawName || 'Karte';
+    showToast(`CM-Preis aktualisiert: ${label} → ${formatBulkEuro(item.lastPrice)}`);
+    if (activeStreamQueue && activeStreamQueue.length > 0) {
+      syncStreamQueueToSupabase(activeStreamQueue, streamOverlayInstance.currentIndex || 0);
+    }
+  }
+}
 let markedCards = [];
 let activeSortOption = 'custom';
 try {
@@ -1195,13 +1473,45 @@ async function init() {
     }
   });
 
-  // Auto-refresh collection, watchlist, and stream overlay when returning to tab
+  // Listen for live Cardmarket scan completion events pushed from the Chrome Extension
+  document.addEventListener('TCG_TRACKER_CM_SCAN_COMPLETED', (event) => {
+    const scanEvent = event.detail;
+    if (!scanEvent || !scanEvent.ts) return;
+    if (latestExternalCmScanEvent && latestExternalCmScanEvent.ts === scanEvent.ts) return;
+    latestExternalCmScanEvent = scanEvent;
+
+    if (scanEvent.bulkItemId) {
+      bulkReceivedCmScanByItemId.set(scanEvent.bulkItemId, scanEvent);
+    }
+
+    // If user is already viewing the Bulk Scan or Stream Overlay tab (e.g. dual monitor / split screen), update immediately
+    if (document.visibilityState === 'visible' && currentView === 'dashboard') {
+      if (activeDashboardTab === 'bulk-scan') {
+        refreshBulkItemsFromExternalCm({ triggerEvent: scanEvent, fromFocusReturn: false });
+      } else if (activeDashboardTab === 'stream-overlay' && streamPendingCmRefreshItem) {
+        refreshStreamItemFromExternalCm(scanEvent);
+      }
+    }
+  });
+
+  // Auto-refresh collection, watchlist, bulk-scan, and stream overlay when returning to tab
   const refreshDashboardOnFocus = () => {
     if (document.visibilityState === 'hidden') return;
     if (!currentUser || currentView !== 'dashboard') return;
 
+    if (activeDashboardTab === 'bulk-scan') {
+      document.dispatchEvent(new CustomEvent('TCG_TRACKER_GET_LAST_CM_SCAN'));
+      refreshBulkItemsFromExternalCm({ fromFocusReturn: true });
+      return;
+    }
+
     if (activeDashboardTab === 'stream-overlay') {
-      pullLatestStreamQueueFromCloud({ metaOnly: false });
+      document.dispatchEvent(new CustomEvent('TCG_TRACKER_GET_LAST_CM_SCAN'));
+      if (streamPendingCmRefreshItem) {
+        refreshStreamItemFromExternalCm(latestExternalCmScanEvent);
+      } else {
+        pullLatestStreamQueueFromCloud({ metaOnly: false });
+      }
       return;
     }
 
@@ -4598,23 +4908,23 @@ function renderBulkScanTab(container) {
       </div>
 
       <div id="bulk-results-area" style="display: none;">
-        <div style="display: flex; justify-content: space-between; align-items: center; margin: 1.5rem 0 1.25rem 0; flex-wrap: wrap; gap: 1rem;">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin: 1.5rem 0 1rem 0; flex-wrap: wrap; gap: 1rem;">
           <h3 style="color: #fff; font-size: 1.15rem; margin: 0; font-weight: 700;" id="scan-summary-title">Gescannt: 0 Karten</h3>
-          <div style="display: flex; gap: 0.85rem; flex-wrap: wrap; align-items: center;">
+          <div style="display: flex; gap: 0.75rem; flex-wrap: wrap; align-items: center;">
             <button class="shadcn-btn shadcn-btn-secondary" id="btn-open-set-builder" type="button" title="Pipeline Builder: Karten in konfigurierbare Sets & Mystery Packs aufteilen und sortieren" style="border-color: rgba(168, 85, 247, 0.4); color: #d8b4fe;">
-              <svg style="width: 14px; height: 14px;" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <svg style="width: 14px; height: 14px;" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" />
               </svg>
               Pipeline Builder
             </button>
             <button class="shadcn-btn shadcn-btn-secondary" id="btn-refresh-bulk-db" type="button" title="Fragt Supabase neu ab nach kürzlich gescannten Preisen & Bildern">
-              <svg style="width: 14px; height: 14px;" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <svg style="width: 14px; height: 14px;" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
               </svg>
               DB-Daten aktualisieren
             </button>
             <button class="shadcn-btn shadcn-btn-primary" id="btn-send-to-overlay" type="button">
-              <svg style="width: 15px; height: 15px;" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <svg style="width: 15px; height: 15px;" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
                 <rect x="2" y="3" width="20" height="14" rx="2" />
                 <line x1="8" y1="21" x2="16" y2="21" />
                 <line x1="12" y1="17" x2="12" y2="21" />
@@ -4622,13 +4932,13 @@ function renderBulkScanTab(container) {
               An Stream Overlay senden
             </button>
             <button class="shadcn-btn shadcn-btn-secondary" id="btn-save-scans-coll" type="button">
-              <svg style="width: 14px; height: 14px;" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <svg style="width: 14px; height: 14px;" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" d="M8 7H5a2 2 0 00-2 2v9a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-3m-1 4l-3 3m0 0l-3-3m3 3V4" />
               </svg>
               In Sammlung speichern
             </button>
             <button class="shadcn-btn shadcn-btn-secondary" id="btn-export-enriched-csv" type="button">
-              <svg style="width: 14px; height: 14px;" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <svg style="width: 14px; height: 14px;" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
               </svg>
               CSV herunterladen
@@ -4636,17 +4946,65 @@ function renderBulkScanTab(container) {
           </div>
         </div>
 
+        <!-- Pipeline Value & Price Coverage Summary -->
+        <div class="bulk-pipeline-summary" id="bulk-pipeline-summary">
+          <div class="bulk-kpi-card is-primary">
+            <span class="bulk-kpi-eyebrow">Gesamtwert Pipeline</span>
+            <span class="bulk-kpi-value is-success" id="bulk-kpi-total-value">0,00 €</span>
+            <span class="bulk-kpi-sub" id="bulk-kpi-total-sub">0 von 0 Karten bewertet</span>
+          </div>
+          <div class="bulk-kpi-card">
+            <span class="bulk-kpi-eyebrow">Ø Wert / Karte</span>
+            <span class="bulk-kpi-value" id="bulk-kpi-avg-value">0,00 €</span>
+            <span class="bulk-kpi-sub" id="bulk-kpi-avg-sub">über bewertete Karten</span>
+          </div>
+          <div class="bulk-kpi-card">
+            <span class="bulk-kpi-eyebrow">Mit CM Preis</span>
+            <span class="bulk-kpi-value" id="bulk-kpi-priced-value">0</span>
+            <span class="bulk-kpi-sub" id="bulk-kpi-priced-sub">0 % abgedeckt</span>
+          </div>
+          <button type="button" class="bulk-kpi-card is-interactive" id="bulk-kpi-missing-btn" aria-pressed="false" title="Klicken, um nur Karten ohne CM Preis anzuzeigen">
+            <span class="bulk-kpi-eyebrow">Ohne CM Preis</span>
+            <span class="bulk-kpi-value is-warn" id="bulk-kpi-missing-value">0</span>
+            <span class="bulk-kpi-sub" id="bulk-kpi-missing-sub">Klicken zum Filtern</span>
+          </button>
+        </div>
+
+        <!-- Filter & Auto-Refresh Toolbar -->
+        <div class="bulk-filter-toolbar" id="bulk-filter-toolbar">
+          <div class="bulk-filter-group" role="group" aria-label="Karten nach Cardmarket-Preis filtern">
+            <button type="button" class="bulk-filter-pill active" data-bulk-filter="all" aria-pressed="true">
+              <span>Alle</span>
+              <span class="bulk-filter-count" id="bulk-filter-count-all">0</span>
+            </button>
+            <button type="button" class="bulk-filter-pill" data-bulk-filter="no-cm-price" aria-pressed="false">
+              <span class="bulk-filter-dot is-warn" aria-hidden="true"></span>
+              <span>Ohne CM Preis</span>
+              <span class="bulk-filter-count is-warn" id="bulk-filter-count-missing">0</span>
+            </button>
+            <button type="button" class="bulk-filter-pill" data-bulk-filter="has-cm-price" aria-pressed="false">
+              <span class="bulk-filter-dot is-ok" aria-hidden="true"></span>
+              <span>Mit CM Preis</span>
+              <span class="bulk-filter-count is-ok" id="bulk-filter-count-priced">0</span>
+            </button>
+          </div>
+          <div class="bulk-filter-meta">
+            <span class="bulk-auto-refresh-pill" id="bulk-auto-refresh-status" aria-live="polite" style="display: none;"></span>
+            <span class="bulk-visible-count" id="bulk-visible-count">0 Karten angezeigt</span>
+          </div>
+        </div>
+
         <div class="review-table-container glass-panel">
           <table class="review-table">
             <thead>
               <tr>
-                <th>#</th>
-                <th>Karte / Code</th>
-                <th>Titel</th>
-                <th>Letzter CM Preis</th>
-                <th>Letzter Check & Filter</th>
-                <th>Status</th>
-                <th style="text-align: right;">Cardmarket</th>
+                <th scope="col">#</th>
+                <th scope="col">Karte / Code</th>
+                <th scope="col">Titel</th>
+                <th scope="col">Letzter CM Preis</th>
+                <th scope="col">Letzter Check & Filter</th>
+                <th scope="col">Status</th>
+                <th scope="col" style="text-align: right;">Cardmarket</th>
               </tr>
             </thead>
             <tbody id="scan-review-tbody"></tbody>
@@ -4670,6 +5028,127 @@ function renderBulkScanTab(container) {
   const btnSendOverlay = wrapper.querySelector('#btn-send-to-overlay');
   const btnSaveColl = wrapper.querySelector('#btn-save-scans-coll');
   const btnExportCsv = wrapper.querySelector('#btn-export-enriched-csv');
+  const kpiTotalValue = wrapper.querySelector('#bulk-kpi-total-value');
+  const kpiTotalSub = wrapper.querySelector('#bulk-kpi-total-sub');
+  const kpiAvgValue = wrapper.querySelector('#bulk-kpi-avg-value');
+  const kpiAvgSub = wrapper.querySelector('#bulk-kpi-avg-sub');
+  const kpiPricedValue = wrapper.querySelector('#bulk-kpi-priced-value');
+  const kpiPricedSub = wrapper.querySelector('#bulk-kpi-priced-sub');
+  const kpiMissingBtn = wrapper.querySelector('#bulk-kpi-missing-btn');
+  const kpiMissingValue = wrapper.querySelector('#bulk-kpi-missing-value');
+  const kpiMissingSub = wrapper.querySelector('#bulk-kpi-missing-sub');
+  const filterButtons = wrapper.querySelectorAll('[data-bulk-filter]');
+  const filterCountAll = wrapper.querySelector('#bulk-filter-count-all');
+  const filterCountMissing = wrapper.querySelector('#bulk-filter-count-missing');
+  const filterCountPriced = wrapper.querySelector('#bulk-filter-count-priced');
+  const autoRefreshStatusEl = wrapper.querySelector('#bulk-auto-refresh-status');
+  const visibleCountEl = wrapper.querySelector('#bulk-visible-count');
+
+  function updateAutoRefreshStatus(state, count = 0) {
+    if (!autoRefreshStatusEl) return;
+    if (state === 'checking') {
+      autoRefreshStatusEl.style.display = 'inline-flex';
+      autoRefreshStatusEl.className = 'bulk-auto-refresh-pill is-checking';
+      autoRefreshStatusEl.innerHTML = `
+        <span class="bulk-mini-spinner" aria-hidden="true"></span>
+        <span>${count > 1 ? `Prüfe ${count} CM-Preise...` : 'Prüfe CM-Preis...'}</span>
+      `;
+    } else if (state === 'waiting' && count > 0) {
+      autoRefreshStatusEl.style.display = 'inline-flex';
+      autoRefreshStatusEl.className = 'bulk-auto-refresh-pill is-waiting';
+      autoRefreshStatusEl.innerHTML = `
+        <span class="bulk-pulse-dot" aria-hidden="true"></span>
+        <span>Auto-Refresh bereit (${count === 1 ? '1 CM-Tab' : `${count} CM-Tabs`})</span>
+      `;
+    } else {
+      autoRefreshStatusEl.style.display = 'none';
+      autoRefreshStatusEl.textContent = '';
+    }
+  }
+
+  function updatePipelineSummaryAndFilters(items = []) {
+    const stats = calculateBulkPipelineStats(items);
+    summaryTitle.textContent = `Gescannt: ${stats.totalCards} Karten • Pipeline: ${formatBulkEuro(stats.totalValue)}`;
+
+    if (kpiTotalValue) kpiTotalValue.textContent = formatBulkEuro(stats.totalValue);
+    if (kpiTotalSub) {
+      kpiTotalSub.textContent =
+        stats.totalUnits > stats.totalCards
+          ? `${stats.pricedCount} von ${stats.totalCards} Karten (${stats.totalUnits} Stk.)`
+          : `${stats.pricedCount} von ${stats.totalCards} Karten bewertet`;
+    }
+
+    if (kpiAvgValue) kpiAvgValue.textContent = formatBulkEuro(stats.avgPriced);
+    if (kpiAvgSub) {
+      kpiAvgSub.textContent =
+        stats.missingCount > 0
+          ? `Ø gesamt: ${formatBulkEuro(stats.avgOverall)}`
+          : `über alle ${stats.totalCards} Karten`;
+    }
+
+    if (kpiPricedValue) {
+      kpiPricedValue.innerHTML = `${stats.pricedCount} <span class="bulk-kpi-denom">/ ${stats.totalCards}</span>`;
+    }
+    if (kpiPricedSub) kpiPricedSub.textContent = `${stats.coveragePct} % abgedeckt`;
+
+    if (kpiMissingValue) {
+      kpiMissingValue.textContent = String(stats.missingCount);
+      kpiMissingValue.classList.toggle('is-warn', stats.missingCount > 0);
+      kpiMissingValue.classList.toggle('is-success', stats.missingCount === 0);
+    }
+    const isMissingFilterActive = bulkScanPriceFilter === 'no-cm-price';
+    if (kpiMissingBtn) {
+      kpiMissingBtn.classList.toggle('is-active', isMissingFilterActive);
+      kpiMissingBtn.setAttribute('aria-pressed', isMissingFilterActive ? 'true' : 'false');
+    }
+    if (kpiMissingSub) {
+      if (isMissingFilterActive) {
+        kpiMissingSub.textContent = 'Filter aktiv (Klicken für Alle)';
+      } else if (stats.missingCount === 0) {
+        kpiMissingSub.textContent = 'Alle Preise erfasst';
+      } else {
+        kpiMissingSub.textContent = 'Klicken zum Filtern';
+      }
+    }
+
+    if (filterCountAll) filterCountAll.textContent = String(stats.totalCards);
+    if (filterCountMissing) filterCountMissing.textContent = String(stats.missingCount);
+    if (filterCountPriced) filterCountPriced.textContent = String(stats.pricedCount);
+
+    filterButtons.forEach((btn) => {
+      const val = btn.getAttribute('data-bulk-filter');
+      const isActive = val === bulkScanPriceFilter;
+      btn.classList.toggle('active', isActive);
+      btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+    });
+  }
+
+  function applyBulkPriceFilter(nextFilter) {
+    bulkScanPriceFilter = nextFilter;
+    // Clicking any filter resets recently-resolved pinning so "Ohne CM Preis" cleanly shows remaining missing items
+    bulkRecentlyRefreshedIds.clear();
+    renderResults(bulkScannerInstance.scanItems || []);
+  }
+
+  filterButtons.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const nextFilter = btn.getAttribute('data-bulk-filter') || 'all';
+      applyBulkPriceFilter(nextFilter);
+    });
+  });
+
+  if (kpiMissingBtn) {
+    kpiMissingBtn.addEventListener('click', () => {
+      applyBulkPriceFilter(bulkScanPriceFilter === 'no-cm-price' ? 'all' : 'no-cm-price');
+    });
+  }
+
+  activeBulkScanStatusUpdater = updateAutoRefreshStatus;
+  activeBulkScanRefreshRenderer = () => {
+    if (document.body.contains(wrapper) && bulkScannerInstance.scanItems && bulkScannerInstance.scanItems.length > 0) {
+      renderResults(bulkScannerInstance.scanItems);
+    }
+  };
 
   if (btnOpenSetBuilder) {
     btnOpenSetBuilder.addEventListener('click', () => {
@@ -4728,6 +5207,12 @@ function renderBulkScanTab(container) {
     resultsArea.style.display = 'none';
     btnNewUpload.style.display = 'none';
     fileInput.value = '';
+    bulkScanPriceFilter = 'all';
+    bulkPendingCmRefreshMap.clear();
+    bulkRefreshingIds.clear();
+    bulkRecentlyRefreshedIds.clear();
+    bulkReceivedCmScanByItemId.clear();
+    updateAutoRefreshStatus('idle', 0);
     setBuilderInstance.clearAllSets(bulkScannerInstance.scanItems || []);
   });
 
@@ -4777,6 +5262,13 @@ function renderBulkScanTab(container) {
       reader.onload = async (event) => {
         try {
           const text = event.target.result;
+          bulkScanPriceFilter = 'all';
+          bulkPendingCmRefreshMap.clear();
+          bulkRefreshingIds.clear();
+          bulkRecentlyRefreshedIds.clear();
+          bulkReceivedCmScanByItemId.clear();
+          updateAutoRefreshStatus('idle', 0);
+
           const items = await bulkScannerInstance.processCSVText(text, onProgress);
           setBuilderInstance.clearAllSets(items);
 
@@ -4815,19 +5307,64 @@ function renderBulkScanTab(container) {
   });
 
   function renderResults(items) {
-    summaryTitle.textContent = `Gescannt: ${items.length} Karten`;
+    updatePipelineSummaryAndFilters(items);
     tbody.innerHTML = '';
 
-    items.forEach((item, index) => {
+    const visibleEntries = items
+      .map((item, originalArrayIdx) => ({ item, originalArrayIdx }))
+      .filter(({ item }) => {
+        if (bulkScanPriceFilter === 'no-cm-price') {
+          // Keep freshly auto-refreshed items visible until filter re-click so the user directly sees the fetched CM price
+          return !hasBulkCardmarketPrice(item) || bulkRecentlyRefreshedIds.has(item.id);
+        }
+        if (bulkScanPriceFilter === 'has-cm-price') {
+          return hasBulkCardmarketPrice(item);
+        }
+        return true;
+      });
+
+    if (visibleCountEl) {
+      visibleCountEl.textContent =
+        visibleEntries.length === items.length
+          ? `${items.length} Karten angezeigt`
+          : `Zeige ${visibleEntries.length} von ${items.length} Karten`;
+    }
+
+    if (visibleEntries.length === 0) {
+      const emptyTr = document.createElement('tr');
+      const emptyMsg =
+        bulkScanPriceFilter === 'no-cm-price'
+          ? 'Alle Karten in dieser Pipeline haben bereits einen CM-Preis.'
+          : bulkScanPriceFilter === 'has-cm-price'
+            ? 'Noch keine Karten mit CM-Preis in dieser Pipeline gefunden.'
+            : 'Keine Karten vorhanden.';
+      emptyTr.innerHTML = `
+        <td colspan="7" class="bulk-empty-filter-cell">
+          <div>${emptyMsg}</div>
+          ${bulkScanPriceFilter !== 'all' ? `<button type="button" class="shadcn-btn shadcn-btn-secondary btn-reset-bulk-filter" style="margin-top: 10px; padding: 6px 12px; font-size: 0.8rem;">Alle Karten anzeigen</button>` : ''}
+        </td>
+      `;
+      emptyTr.querySelector('.btn-reset-bulk-filter')?.addEventListener('click', () => applyBulkPriceFilter('all'));
+      tbody.appendChild(emptyTr);
+      return;
+    }
+
+    visibleEntries.forEach(({ item, originalArrayIdx: index }) => {
       const tr = document.createElement('tr');
-      const hasFoundPrice = item.lastPrice !== null && item.lastPrice !== undefined && !item.isManualPrice;
+      const isRefreshingThisRow = bulkRefreshingIds.has(item.id);
+      const isRecentlyUpdated = bulkRecentlyRefreshedIds.has(item.id) && hasBulkCardmarketPrice(item);
+      if (isRecentlyUpdated) {
+        tr.classList.add('bulk-row-just-updated');
+      }
+
+      const hasFoundPrice = hasBulkCardmarketPrice(item) && !item.isManualPrice;
       const isManualPrice = item.isManualPrice === true;
-      const priceVal = item.lastPrice !== null && item.lastPrice !== undefined ? item.lastPrice : '';
+      const priceVal = hasBulkCardmarketPrice(item) ? item.lastPrice : '';
       const checkRelative = item.lastCheckRelative || item.lastCheckDate;
       const checkDetails = checkRelative ? `${checkRelative} • ${item.filterInfo || 'Standard'}` : 'Keine DB-Daten';
       const isMatched = item.status === 'matched';
       const cmUrl = buildCardmarketSearchUrl(item);
-      const imgMarkup = item.imageUrl ? `<img src="${getProxiedImageUrl(item.imageUrl)}" class="scan-card-thumb" style="width: 28px; height: 38px; object-fit: cover; border-radius: 4px; cursor: pointer; border: 1px solid rgba(255,255,255,0.2);" alt="Thumb" title="Klicken für Großansicht" />` : '';
+      const imgMarkup = item.imageUrl ? `<img src="${getProxiedImageUrl(item.imageUrl)}" class="scan-card-thumb" style="width: 28px; height: 38px; object-fit: cover; border-radius: 4px; cursor: pointer; border: 1px solid rgba(255,255,255,0.2);" alt="Kartenbild" title="Klicken für Großansicht" />` : '';
 
       const nameDe = item.nameDe || item.detectedName || item.rawName || 'Karte';
       const nameEn = item.nameEn || item.detectedName || '';
@@ -4838,14 +5375,19 @@ function renderBulkScanTab(container) {
         ? `<button type="button" class="card-set-badge assigned btn-table-set-assign" data-card-id="${item.id}" title="Aktuell in Set '${currentSet.name}'. Klicken zum Verschieben oder Entfernen.">📦 ${currentSet.name} ▾</button>`
         : `<button type="button" class="card-set-badge unassigned btn-table-set-assign" data-card-id="${item.id}" title="Zu einem Set hinzufügen">+ Set</button>`;
 
-      const priceCellHtml = hasFoundPrice
-        ? `<div style="color: #10b981; font-weight: 700;">${item.lastPrice.toFixed(2)} €</div>`
-        : `
-          <div style="display: flex; align-items: center; gap: 4px;">
-            <input type="number" step="0.01" min="0" class="form-input manual-price-input" placeholder="0.00" value="${priceVal !== '' ? priceVal : ''}" style="width: 70px; padding: 4px 6px; font-size: 0.8rem; background: rgba(0,0,0,0.35); border: 1px solid ${isManualPrice ? 'rgba(34, 197, 94, 0.6)' : 'rgba(255,255,255,0.18)'}; color: #10b981; font-weight: 700; border-radius: 6px;" title="Manueller Cardmarket Preis" />
-            <span style="color: #94a3b8; font-size: 0.8rem; font-weight: 600;">€</span>
-          </div>
-        `;
+      const priceCellHtml = isRefreshingThisRow
+        ? `<div class="bulk-price-checking"><span class="bulk-mini-spinner" aria-hidden="true"></span><span>Prüfe CM...</span></div>`
+        : hasFoundPrice
+          ? `<div style="display: inline-flex; align-items: center; gap: 6px; color: #4ade80; font-weight: 700; font-variant-numeric: tabular-nums;">
+              <span>${formatBulkEuro(item.lastPrice)}</span>
+              ${isRecentlyUpdated ? `<span class="bulk-new-price-pill">Neu</span>` : ''}
+            </div>`
+          : `
+            <div style="display: flex; align-items: center; gap: 4px;">
+              <input type="number" step="0.01" min="0" class="form-input manual-price-input" placeholder="0.00" value="${priceVal !== '' ? priceVal : ''}" aria-label="Manueller Cardmarket Preis für ${nameDe}" style="width: 70px; padding: 4px 6px; font-size: 0.8rem; background: rgba(0,0,0,0.35); border: 1px solid ${isManualPrice ? 'rgba(34, 197, 94, 0.6)' : 'rgba(255,255,255,0.18)'}; color: #4ade80; font-weight: 700; border-radius: 6px;" title="Manueller Cardmarket Preis" />
+              <span style="color: #94a3b8; font-size: 0.8rem; font-weight: 600;">€</span>
+            </div>
+          `;
 
       const origIdx = item.originalIndex !== undefined ? item.originalIndex : index + 1;
 
@@ -5038,32 +5580,29 @@ function renderBulkScanTab(container) {
 
       const cmCheckLink = tr.querySelector('.cm-check-link');
       if (cmCheckLink) {
-        cmCheckLink.addEventListener('click', async (e) => {
+        const registerExternalCmOpen = () => {
           const cardCode = (item.detectedCode || item.rawCode || '').trim();
-          if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
-            e.preventDefault();
-            const targetUrl = cmCheckLink.getAttribute('href');
-            try {
-              if (cardCode) {
-                await chrome.storage.local.set({ last_clicked_card_code: cardCode });
-              }
-              if (item.cardDetails?.cardmarket_url) {
-                const session = await chrome.storage.local.get('session');
-                const userId = session?.session?.user?.id;
-                if (userId) {
-                  const cardPrefsKey = 'card_preferences_' + userId;
-                  const { [cardPrefsKey]: existingPrefs = {} } = await chrome.storage.local.get(cardPrefsKey);
-                  existingPrefs[item.cardDetails.cardmarket_url] = {
-                    condition: item.rawCondition || 'NM',
-                    location: item.rawLocation || 'DE',
-                    language: item.rawLanguage || 'EN'
-                  };
-                  await chrome.storage.local.set({ [cardPrefsKey]: existingPrefs });
-                }
-              }
-            } catch (err) {}
-            window.open(targetUrl, '_blank');
-          }
+          bulkPendingCmRefreshMap.set(item.id, {
+            item,
+            openedAt: Date.now(),
+            cardCode
+          });
+          document.dispatchEvent(new CustomEvent('TCG_TRACKER_PREPARE_CM_OPEN', {
+            detail: {
+              cardCode: cardCode || null,
+              cardmarketUrl: item.cardDetails?.cardmarket_url || null,
+              condition: item.rawCondition || 'NM',
+              location: item.rawLocation || 'DE',
+              language: item.rawLanguage || 'EN',
+              bulkItemId: item.id
+            }
+          }));
+          updateAutoRefreshStatus('waiting', bulkPendingCmRefreshMap.size);
+        };
+
+        cmCheckLink.addEventListener('click', registerExternalCmOpen);
+        cmCheckLink.addEventListener('auxclick', (e) => {
+          if (e.button === 1) registerExternalCmOpen();
         });
       }
 
@@ -5117,6 +5656,7 @@ function renderBulkScanTab(container) {
               }
             }
           }
+          updatePipelineSummaryAndFilters(bulkScannerInstance.scanItems || []);
         });
 
         manualPriceInput.addEventListener('change', (e) => {
@@ -5142,7 +5682,10 @@ function renderBulkScanTab(container) {
                 });
               }
             }
+          } else {
+            item.status = 'needs_review';
           }
+          updatePipelineSummaryAndFilters(bulkScannerInstance.scanItems || []);
         });
       }
 
@@ -5155,6 +5698,11 @@ function renderBulkScanTab(container) {
     dropzone.style.display = 'none';
     resultsArea.style.display = 'block';
     btnNewUpload.style.display = 'inline-block';
+    if (isBulkExternalAutoRefreshing) {
+      updateAutoRefreshStatus('checking', bulkRefreshingIds.size || 1);
+    } else if (bulkPendingCmRefreshMap.size > 0) {
+      updateAutoRefreshStatus('waiting', bulkPendingCmRefreshMap.size);
+    }
     renderResults(bulkScannerInstance.scanItems);
   }
 
@@ -5273,6 +5821,7 @@ function renderBulkScanTab(container) {
       const allCards = bulkScannerInstance.scanItems || [];
       const sets = setBuilderInstance.getSets();
       const assignedCount = allCards.filter(c => c.setId).length;
+      const poolStats = calculateBulkPipelineStats(allCards);
 
       dialog.innerHTML = `
         <div class="set-builder-header">
@@ -5280,8 +5829,10 @@ function renderBulkScanTab(container) {
             <h3 style="color: #fff; font-size: 1.15rem; font-weight: 700; margin: 0 0 4px 0; display: flex; align-items: center; gap: 8px;">
               <span style="color: #c084fc;">📦</span> Pipeline Builder
             </h3>
-            <div style="display: flex; align-items: center; gap: 8px; font-size: 0.8rem; color: #a1a1aa;">
+            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 0.8rem; color: #a1a1aa;">
               <span>Pool: <strong style="color: #38bdf8;">${allCards.length} Karten</strong></span>
+              <span>•</span>
+              <span>Gesamtwert: <strong style="color: #4ade80;">${formatBulkEuro(poolStats.totalValue)}</strong></span>
               <span>•</span>
               <span>In Sets: <strong style="color: #4ade80;">${assignedCount} Karten</strong></span>
               <span>•</span>
@@ -7353,6 +7904,25 @@ async function renderStreamOverlayTab(container) {
     },
     onSyncRequest: async () => {
       await pullLatestStreamQueueFromCloud({ metaOnly: false, force: true });
+    },
+    onOpenExternalCm: (card) => {
+      if (!card) return;
+      const cardCode = (card.detectedCode || card.rawCode || '').trim();
+      streamPendingCmRefreshItem = {
+        item: card,
+        openedAt: Date.now(),
+        cardCode
+      };
+      document.dispatchEvent(new CustomEvent('TCG_TRACKER_PREPARE_CM_OPEN', {
+        detail: {
+          cardCode: cardCode || null,
+          cardmarketUrl: card.cardDetails?.cardmarket_url || null,
+          condition: card.rawCondition || 'NM',
+          location: card.rawLocation || 'DE',
+          language: card.rawLanguage || 'EN',
+          bulkItemId: card.id || null
+        }
+      }));
     }
   });
 

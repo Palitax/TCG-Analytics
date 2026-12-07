@@ -62,3 +62,49 @@ document.addEventListener('TCG_TRACKER_SYNC_SESSION', (event) => {
     safeSendMessage({ action: "setSession", session: event.detail.session });
   }
 });
+
+// Listen for external Cardmarket open preparation from the Webapp (Bulk Scan / Stream Overlay)
+document.addEventListener('TCG_TRACKER_PREPARE_CM_OPEN', (event) => {
+  const detail = event.detail || {};
+  safeSendMessage({
+    action: "prepareCmOpen",
+    cardCode: detail.cardCode || null,
+    cardmarketUrl: detail.cardmarketUrl || null,
+    condition: detail.condition || 'NM',
+    location: detail.location || 'DE',
+    language: detail.language || 'EN',
+    bulkItemId: detail.bulkItemId || null
+  });
+});
+
+// Allow Webapp to pull the latest Cardmarket scan event on tab focus (fallback if tab was throttled)
+document.addEventListener('TCG_TRACKER_GET_LAST_CM_SCAN', () => {
+  try {
+    if (typeof chrome === 'undefined' || !chrome?.storage?.local) return;
+    chrome.storage.local.get('last_cm_scan_event', (res) => {
+      try {
+        if (chrome.runtime?.lastError) return;
+        if (res && res.last_cm_scan_event) {
+          document.dispatchEvent(new CustomEvent('TCG_TRACKER_CM_SCAN_COMPLETED', {
+            detail: res.last_cm_scan_event
+          }));
+        }
+      } catch (e) {}
+    });
+  } catch (e) {}
+});
+
+// Push completed Cardmarket scans from extension storage directly to the open Webapp page
+try {
+  if (typeof chrome !== 'undefined' && chrome?.storage?.onChanged) {
+    chrome.storage.onChanged.addListener((changes, areaName) => {
+      if (areaName === 'local' && changes.last_cm_scan_event && changes.last_cm_scan_event.newValue) {
+        try {
+          document.dispatchEvent(new CustomEvent('TCG_TRACKER_CM_SCAN_COMPLETED', {
+            detail: changes.last_cm_scan_event.newValue
+          }));
+        } catch (e) {}
+      }
+    });
+  }
+} catch (e) {}

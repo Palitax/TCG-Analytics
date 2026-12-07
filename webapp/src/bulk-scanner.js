@@ -592,6 +592,68 @@ export class BulkScanner {
     }
   }
 
+  /**
+   * Applies a live Cardmarket scan event received from the Chrome Extension directly to a BulkScanner item.
+   * Ensures immediate display even if the Cardmarket URL slug didn't match the CSV collector code or a 24h cooldown applied.
+   */
+  async applyExternalCmScan(item, scanEvent) {
+    if (!item || !scanEvent) return false;
+    const numericPrice = parseFloat(scanEvent.price);
+    if (isNaN(numericPrice)) return false;
+
+    item.status = 'matched';
+    item.priceSource = 'cm_live';
+    item.isManualPrice = false;
+    item.lastPrice = numericPrice;
+    item.lastCheckDate = formatTimestamp(scanEvent.scannedAt || new Date().toISOString());
+    item.lastCheckRelative = formatRelativeDate(scanEvent.scannedAt || new Date().toISOString()) || 'Today';
+
+    const cond = scanEvent.condition || item.rawCondition || 'NM';
+    const country = scanEvent.sellerCountry || item.rawLocation || 'DE';
+    const lang = scanEvent.language || item.rawLanguage || 'EN';
+    item.filterInfo =
+      (scanEvent.comment && scanEvent.comment.startsWith('[') ? formatFilterInfo(scanEvent.comment) : null) ||
+      `${cond}, ${country}, ${lang}`;
+
+    if (scanEvent.cardId && !String(scanEvent.cardId).startsWith('/Manual/')) {
+      item.cardDetails = { cardmarket_url: scanEvent.cardId };
+      if (!item.rawSet) {
+        const pathSegments = String(scanEvent.cardId).split('/').filter(Boolean);
+        if (pathSegments.length >= 2) {
+          const setSegment = pathSegments[pathSegments.length - 2];
+          if (setSegment && setSegment.toLowerCase() !== 'singles' && setSegment.toLowerCase() !== 'products') {
+            item.rawSet = setSegment.replace(/[-_]/g, ' ').trim();
+          }
+        }
+      }
+      if (!item.detectedName || item.detectedName.toLowerCase() === 'karte') {
+        const extractedName = cleanCardName(scanEvent.cardId);
+        if (extractedName) item.detectedName = extractedName;
+      }
+    }
+
+    const germanDetails = getGermanCardDetails(item);
+    if (germanDetails?.nameDe && (!item.nameDe || item.nameDe.toLowerCase() === 'karte')) {
+      item.nameDe = germanDetails.nameDe;
+    }
+    if (germanDetails?.setNameDe && !item.setNameDe) {
+      item.setNameDe = germanDetails.setNameDe;
+    }
+
+    if (!item.imageUrl) {
+      const code = (item.detectedCode || item.rawCode || '').trim();
+      const fetchedImg = await fetchCardImageFromDB(
+        scanEvent.cardId || item.cardDetails?.cardmarket_url || null,
+        code,
+        item.nameDe || item.detectedName || item.rawName || '',
+        item.rawSet || item.setNameDe || ''
+      );
+      item.imageUrl = fetchedImg || parseImageUrlFromComment(scanEvent.comment) || null;
+    }
+
+    return true;
+  }
+
   exportEnrichedCSV() {
     if (this.scanItems.length === 0) return null;
 

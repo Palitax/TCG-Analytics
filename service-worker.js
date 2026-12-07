@@ -454,12 +454,24 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }
 
         // 2. Perform upload if triggered
+        const {
+          last_clicked_card_code: storedCardCode = null,
+          last_clicked_card_meta: storedCardMeta = null
+        } = await chrome.storage.local
+          .get(['last_clicked_card_code', 'last_clicked_card_meta'])
+          .catch(() => ({}));
+        const isCardMetaFresh = Boolean(
+          storedCardMeta &&
+          storedCardMeta.openedAt &&
+          (Date.now() - storedCardMeta.openedAt) < 10 * 60 * 1000
+        );
+        const activeClickedCode = (isCardMetaFresh && storedCardMeta?.cardCode) || storedCardCode || null;
+
         if (shouldUpload && currentPrice !== null && currentPrice !== undefined) {
           // Embed specific match details & searched card code as metadata prefix in comment column
-          const { last_clicked_card_code } = await chrome.storage.local.get('last_clicked_card_code').catch(() => ({}));
           let metadataPrefix = `[${matchedLanguage || ''}|${matchedCountry || ''}|${matchedCondition || ''}]`;
-          if (last_clicked_card_code) {
-            metadataPrefix += ` Code:${last_clicked_card_code}`;
+          if (activeClickedCode) {
+            metadataPrefix += ` Code:${activeClickedCode}`;
             await chrome.storage.local.remove('last_clicked_card_code').catch(() => {});
           }
           const dbComment = comment ? `${metadataPrefix} ${comment}` : metadataPrefix;
@@ -570,6 +582,36 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         );
 
         console.log("[TCG Tracker SW] scanCard completed. Email:", session.user.email, "isAdmin:", isAdmin, "manualOverrideActive:", manualOverrideActive);
+
+        // Broadcast completed Cardmarket price scan so open Webapp tabs can immediately update
+        const effectiveScannedPrice =
+          (manualOverrideActive && latestAfterScan && latestAfterScan.price !== null && latestAfterScan.price !== undefined)
+            ? parseFloat(latestAfterScan.price)
+            : (currentPrice !== null && currentPrice !== undefined && !isNaN(parseFloat(currentPrice)))
+              ? parseFloat(currentPrice)
+              : (latestAfterScan && latestAfterScan.price !== null && latestAfterScan.price !== undefined)
+                ? parseFloat(latestAfterScan.price)
+                : null;
+
+        if (effectiveScannedPrice !== null && !isNaN(effectiveScannedPrice)) {
+          const scanEventPayload = {
+            cardId,
+            tcg,
+            price: effectiveScannedPrice,
+            condition: matchedCondition || condition || 'NM',
+            language: matchedLanguage || language || 'EN',
+            sellerCountry: matchedCountry || sellerCountry || 'DE',
+            comment: latestAfterScan?.comment || comment || '',
+            scannedAt: latestAfterScan?.scanned_at || new Date().toISOString(),
+            cardCode: activeClickedCode || null,
+            bulkItemId: (isCardMetaFresh && storedCardMeta?.bulkItemId) ? storedCardMeta.bulkItemId : null,
+            ts: Date.now()
+          };
+          await chrome.storage.local.set({ last_cm_scan_event: scanEventPayload }).catch(() => {});
+          if (isCardMetaFresh) {
+            await chrome.storage.local.remove('last_clicked_card_meta').catch(() => {});
+          }
+        }
 
         sendResponse({
           success: true,
@@ -799,6 +841,32 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         };
         await chrome.storage.local.set({ manual_scan_locks: existingLocks }).catch(() => {});
 
+        // Broadcast manual override scan event so open Webapp tabs reflect the updated CM price
+        const { last_clicked_card_meta: ovrCardMeta = null } = await chrome.storage.local
+          .get('last_clicked_card_meta')
+          .catch(() => ({}));
+        const isOvrMetaFresh = Boolean(
+          ovrCardMeta && ovrCardMeta.openedAt && (Date.now() - ovrCardMeta.openedAt) < 10 * 60 * 1000
+        );
+        await chrome.storage.local.set({
+          last_cm_scan_event: {
+            cardId,
+            tcg,
+            price: numericPrice,
+            condition: effCond,
+            language: effLang,
+            sellerCountry: effCountry,
+            comment: dbComment,
+            scannedAt: savedRecord?.scanned_at || new Date().toISOString(),
+            cardCode: (isOvrMetaFresh && ovrCardMeta?.cardCode) ? ovrCardMeta.cardCode : null,
+            bulkItemId: (isOvrMetaFresh && ovrCardMeta?.bulkItemId) ? ovrCardMeta.bulkItemId : null,
+            ts: Date.now()
+          }
+        }).catch(() => {});
+        if (isOvrMetaFresh) {
+          await chrome.storage.local.remove('last_clicked_card_meta').catch(() => {});
+        }
+
         sendResponse({
           success: true,
           target: target,
@@ -941,6 +1009,43 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }
 
         sendResponse({ success: true });
+      }
+
+      else if (message.action === "prepareCmOpen") {
+        const { cardCode, cardmarketUrl, condition, location, language, bulkItemId } = message;
+        const now = Date.now();
+        try {
+          if (cardCode) {
+            await chrome.storage.local.set({ last_clicked_card_code: String(cardCode).trim() });
+          }
+          await chrome.storage.local.set({
+            last_clicked_card_meta: {
+              cardCode: cardCode ? String(cardCode).trim() : null,
+              cardmarketUrl: cardmarketUrl || null,
+              bulkItemId: bulkItemId || null,
+              openedAt: now
+            }
+          });
+
+          if (cardmarketUrl) {
+            const session = await getSession();
+            const userId = session?.user?.id;
+            if (userId) {
+              const cardPrefsKey = 'card_preferences_' + userId;
+              const { [cardPrefsKey]: existingPrefs = {} } = await chrome.storage.local.get(cardPrefsKey);
+              existingPrefs[cardmarketUrl] = {
+                condition: condition || 'NM',
+                location: location || 'DE',
+                language: language || 'EN'
+              };
+              await chrome.storage.local.set({ [cardPrefsKey]: existingPrefs });
+            }
+          }
+          sendResponse({ success: true });
+        } catch (err) {
+          console.error("Failed to prepare CM open:", err);
+          sendResponse({ success: false, error: err.message });
+        }
       }
 
       else if (message.action === "openTabs") {
