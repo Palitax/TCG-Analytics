@@ -594,10 +594,30 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                 : null;
 
         if (effectiveScannedPrice !== null && !isNaN(effectiveScannedPrice)) {
+          let prevHistoryRecord = null;
+          if (shouldUpload) {
+            prevHistoryRecord = latestRecordBeforeScan || null;
+          } else if (latestRecordBeforeScan) {
+            const latestBeforePrice = parseFloat(latestRecordBeforeScan.price);
+            if (!isNaN(latestBeforePrice) && Math.abs(effectiveScannedPrice - latestBeforePrice) > 0.004) {
+              prevHistoryRecord = latestRecordBeforeScan;
+            } else if (history.length >= 2) {
+              prevHistoryRecord = history[history.length - 2];
+            } else {
+              prevHistoryRecord = latestRecordBeforeScan;
+            }
+          }
+          const prevNumericPrice =
+            prevHistoryRecord && prevHistoryRecord.price !== null && prevHistoryRecord.price !== undefined && !isNaN(parseFloat(prevHistoryRecord.price))
+              ? parseFloat(prevHistoryRecord.price)
+              : null;
+
           const scanEventPayload = {
             cardId,
             tcg,
             price: effectiveScannedPrice,
+            previousPrice: prevNumericPrice,
+            previousScannedAt: prevHistoryRecord?.scanned_at || null,
             condition: matchedCondition || condition || 'NM',
             language: matchedLanguage || language || 'EN',
             sellerCountry: matchedCountry || sellerCountry || 'DE',
@@ -848,11 +868,17 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         const isOvrMetaFresh = Boolean(
           ovrCardMeta && ovrCardMeta.openedAt && (Date.now() - ovrCardMeta.openedAt) < 10 * 60 * 1000
         );
+        const ovrPrevPrice =
+          targetRecord && targetRecord.price !== null && targetRecord.price !== undefined && !isNaN(parseFloat(targetRecord.price))
+            ? parseFloat(targetRecord.price)
+            : null;
         await chrome.storage.local.set({
           last_cm_scan_event: {
             cardId,
             tcg,
             price: numericPrice,
+            previousPrice: ovrPrevPrice,
+            previousScannedAt: targetRecord?.scanned_at || null,
             condition: effCond,
             language: effLang,
             sellerCountry: effCountry,

@@ -19,6 +19,99 @@ export function escapeCsvCell(val) {
 }
 
 /**
+ * Computes normalized price delta metrics (Euro & percentage) between a current and previous Cardmarket price.
+ */
+export function computePriceDelta(currentPrice, previousPrice, meta = {}) {
+  const curr = Number(currentPrice);
+  const prev = Number(previousPrice);
+  if (!Number.isFinite(curr) || !Number.isFinite(prev)) return null;
+
+  const currCents = Math.round(curr * 100);
+  const prevCents = Math.round(prev * 100);
+  const diffCents = currCents - prevCents;
+  const diffEur = diffCents / 100;
+
+  let direction = 'unchanged';
+  if (diffCents > 0) direction = 'up';
+  else if (diffCents < 0) direction = 'down';
+
+  let diffPercent = 0;
+  if (diffCents !== 0) {
+    diffPercent = prev > 0 ? (diffEur / prev) * 100 : null;
+  }
+
+  return {
+    currentPrice: currCents / 100,
+    previousPrice: prevCents / 100,
+    diffEur,
+    diffPercent,
+    direction,
+    previousDate: meta.previousDate || null,
+    previousRelative: meta.previousRelative || null,
+    previousScannedAt: meta.previousScannedAt || null,
+    source: meta.source || 'history',
+  };
+}
+
+function parseRecordFilterTuple(record) {
+  let lang = (record?.language || '').trim().toUpperCase();
+  let country = (record?.seller_country || '').trim().toUpperCase();
+  let cond = (record?.condition || '').trim().toUpperCase();
+
+  if (record?.comment && record.comment.startsWith('[')) {
+    const end = record.comment.indexOf(']');
+    if (end > 1) {
+      const meta = record.comment.slice(1, end).split('|');
+      if (!lang && meta[0]) lang = meta[0].trim().toUpperCase();
+      if (!country && meta[1]) country = meta[1].trim().toUpperCase();
+      if (!cond && meta[2]) cond = meta[2].trim().toUpperCase();
+    }
+  }
+  return { cond, country, lang };
+}
+
+function selectPreviousHistoryRecord(latestRecord, rows = []) {
+  if (!latestRecord || !Array.isArray(rows) || rows.length < 2) return null;
+  const normCardId = String(latestRecord.card_id || '').trim().toLowerCase();
+  if (!normCardId) return null;
+
+  const latestTime = latestRecord.scanned_at ? new Date(latestRecord.scanned_at).getTime() : Infinity;
+  const candidates = rows.filter((row) => {
+    if (!row || row === latestRecord) return false;
+    if (latestRecord.id !== undefined && row.id !== undefined && row.id === latestRecord.id) return false;
+    if (String(row.card_id || '').trim().toLowerCase() !== normCardId) return false;
+    const p = parseFloat(row.price);
+    if (!Number.isFinite(p)) return false;
+    if (row.scanned_at && latestRecord.scanned_at) {
+      const rowTime = new Date(row.scanned_at).getTime();
+      if (Number.isFinite(rowTime) && Number.isFinite(latestTime) && rowTime > latestTime) return false;
+    }
+    return true;
+  });
+
+  if (candidates.length === 0) return null;
+
+  const latestFilter = parseRecordFilterTuple(latestRecord);
+
+  // 1. Exact same condition + language + seller country
+  const exactFilterMatch = candidates.find((row) => {
+    const f = parseRecordFilterTuple(row);
+    return f.cond === latestFilter.cond && f.lang === latestFilter.lang && f.country === latestFilter.country;
+  });
+  if (exactFilterMatch) return exactFilterMatch;
+
+  // 2. Same condition + language (e.g. seller country filter widened)
+  const condLangMatch = candidates.find((row) => {
+    const f = parseRecordFilterTuple(row);
+    return f.cond === latestFilter.cond && f.lang === latestFilter.lang;
+  });
+  if (condLangMatch) return condLangMatch;
+
+  // 3. Fallback to most recent prior entry for the exact same card_id
+  return candidates[0];
+}
+
+/**
  * Verifies that a Cardmarket `price_history` row genuinely matches one of the card's collector numbers
  * on exact digit/token boundaries (so e.g. card #8 or #008 NEVER falsely matches #086 or #180).
  */
@@ -197,8 +290,14 @@ export class BulkScanner {
         new Set([parsedComp?.cardNumPad, parsedComp?.cardNum, pureFractionNum].filter(Boolean))
       );
 
-      // Reset manual flag before lookup so refreshing after manual price removal cleanly re-evaluates DB prices
+      // Reset manual flag and previous delta state before lookup so refreshing cleanly re-evaluates DB prices
       item.isManualPrice = false;
+      item.lastScannedAt = null;
+      item.previousPrice = null;
+      item.previousCheckDate = null;
+      item.previousCheckRelative = null;
+      item.previousScannedAt = null;
+      item.priceDelta = null;
 
       // =========================================================================
       // STAGE M: Synced Supabase `/Manual/*` & Local Manual Price Lookup (TOP PRIORITY)
@@ -287,15 +386,16 @@ export class BulkScanner {
       }
 
       // Helper to execute safe PostgREST Cardmarket `price_history` queries (excluding `/Manual/` pseudo-rows)
+      let matchedHistoryRows = null;
       const queryPriceHistory = async (filterParam, validator = null) => {
         if (!filterParam || typeof filterParam !== 'string') return null;
         const safeFilter = filterParam.includes('=') ? filterParam : `card_id=ilike.${filterParam}`;
         try {
           const controller = new AbortController();
           const timeoutId = setTimeout(() => controller.abort(), 4500);
-          const url = `${SUPABASE_URL}/rest/v1/price_history?select=price,scanned_at,comment,card_id&${safeFilter}&card_id=not.ilike.${encodeURIComponent(
+          const url = `${SUPABASE_URL}/rest/v1/price_history?select=id,price,scanned_at,comment,card_id,condition,language,seller_country&${safeFilter}&card_id=not.ilike.${encodeURIComponent(
             '/Manual/*'
-          )}&order=scanned_at.desc&limit=10`;
+          )}&order=scanned_at.desc&limit=20`;
           const resp = await fetch(url, {
             signal: controller.signal,
             headers: {
@@ -308,9 +408,15 @@ export class BulkScanner {
           if (resp.ok) {
             const data = await resp.json();
             if (Array.isArray(data) && data.length > 0) {
-              if (!validator) return data[0];
+              if (!validator) {
+                matchedHistoryRows = data;
+                return data[0];
+              }
               for (const row of data) {
-                if (validator(row)) return row;
+                if (validator(row)) {
+                  matchedHistoryRows = data;
+                  return row;
+                }
               }
             }
           }
@@ -470,9 +576,58 @@ export class BulkScanner {
         if (!item.isManualPrice) {
           const parsedP = parseFloat(bestRecord.price);
           item.lastPrice = !isNaN(parsedP) ? parsedP : null;
+          item.priceSource = 'cm_db';
+          item.lastScannedAt = bestRecord.scanned_at || null;
           item.lastCheckDate = formatTimestamp(bestRecord.scanned_at);
           item.lastCheckRelative = formatRelativeDate(bestRecord.scanned_at);
           item.filterInfo = formatFilterInfo(bestRecord.comment) || defaultFilterInfo;
+
+          // Resolve previous price entry for exact same card_id to compute price delta
+          let prevRecord = selectPreviousHistoryRecord(bestRecord, matchedHistoryRows || []);
+          if (
+            !prevRecord &&
+            bestRecord.card_id &&
+            !bestRecord.card_id.startsWith('/Manual/') &&
+            Array.isArray(matchedHistoryRows) &&
+            matchedHistoryRows.length >= 20
+          ) {
+            try {
+              const controller = new AbortController();
+              const timeoutId = setTimeout(() => controller.abort(), 2500);
+              const exactUrl = `${SUPABASE_URL}/rest/v1/price_history?select=id,price,scanned_at,comment,card_id,condition,language,seller_country&card_id=eq.${encodeURIComponent(
+                bestRecord.card_id
+              )}&order=scanned_at.desc&limit=10`;
+              const exactResp = await fetch(exactUrl, {
+                signal: controller.signal,
+                headers: {
+                  apikey: SUPABASE_ANON_KEY,
+                  Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+                },
+                credentials: 'omit',
+              });
+              clearTimeout(timeoutId);
+              if (exactResp.ok) {
+                const exactRows = await exactResp.json();
+                prevRecord = selectPreviousHistoryRecord(bestRecord, exactRows);
+              }
+            } catch (e) {}
+          }
+
+          if (prevRecord && item.lastPrice !== null) {
+            const prevPriceNum = parseFloat(prevRecord.price);
+            if (Number.isFinite(prevPriceNum)) {
+              item.previousPrice = prevPriceNum;
+              item.previousScannedAt = prevRecord.scanned_at || null;
+              item.previousCheckDate = formatTimestamp(prevRecord.scanned_at);
+              item.previousCheckRelative = formatRelativeDate(prevRecord.scanned_at);
+              item.priceDelta = computePriceDelta(item.lastPrice, prevPriceNum, {
+                previousDate: item.previousCheckDate,
+                previousRelative: item.previousCheckRelative,
+                previousScannedAt: item.previousScannedAt,
+                source: 'history',
+              });
+            }
+          }
         }
         const extractedName = cleanCardName(bestRecord.card_id);
         if (!item.detectedName || item.detectedName.toLowerCase() === 'karte') {
@@ -596,17 +751,63 @@ export class BulkScanner {
    * Applies a live Cardmarket scan event received from the Chrome Extension directly to a BulkScanner item.
    * Ensures immediate display even if the Cardmarket URL slug didn't match the CSV collector code or a 24h cooldown applied.
    */
-  async applyExternalCmScan(item, scanEvent) {
+  async applyExternalCmScan(item, scanEvent, previousSnapshot = null) {
     if (!item || !scanEvent) return false;
     const numericPrice = parseFloat(scanEvent.price);
     if (isNaN(numericPrice)) return false;
+
+    const existingPrice =
+      previousSnapshot && previousSnapshot.price !== null && previousSnapshot.price !== undefined && !isNaN(Number(previousSnapshot.price))
+        ? Number(previousSnapshot.price)
+        : (item.lastPrice !== null && item.lastPrice !== undefined && !isNaN(Number(item.lastPrice))
+          ? Number(item.lastPrice)
+          : null);
+    const existingDate = previousSnapshot?.checkDate ?? item.lastCheckDate ?? null;
+    const existingRelative = previousSnapshot?.checkRelative ?? item.lastCheckRelative ?? null;
+    const existingScannedAt = previousSnapshot?.scannedAt ?? item.lastScannedAt ?? null;
+
+    const eventPrevPrice =
+      scanEvent.previousPrice !== null && scanEvent.previousPrice !== undefined && !isNaN(Number(scanEvent.previousPrice))
+        ? Number(scanEvent.previousPrice)
+        : null;
+
+    const resolvedPrevPrice = eventPrevPrice !== null ? eventPrevPrice : existingPrice;
+    const resolvedPrevScannedAt = eventPrevPrice !== null ? (scanEvent.previousScannedAt || null) : existingScannedAt;
+    const resolvedPrevDate =
+      eventPrevPrice !== null
+        ? (scanEvent.previousScannedAt ? formatTimestamp(scanEvent.previousScannedAt) : null)
+        : existingDate;
+    const resolvedPrevRelative =
+      eventPrevPrice !== null
+        ? (scanEvent.previousScannedAt ? formatRelativeDate(scanEvent.previousScannedAt) : null)
+        : existingRelative;
 
     item.status = 'matched';
     item.priceSource = 'cm_live';
     item.isManualPrice = false;
     item.lastPrice = numericPrice;
-    item.lastCheckDate = formatTimestamp(scanEvent.scannedAt || new Date().toISOString());
-    item.lastCheckRelative = formatRelativeDate(scanEvent.scannedAt || new Date().toISOString()) || 'Today';
+    item.lastScannedAt = scanEvent.scannedAt || new Date().toISOString();
+    item.lastCheckDate = formatTimestamp(item.lastScannedAt);
+    item.lastCheckRelative = formatRelativeDate(item.lastScannedAt) || 'Today';
+
+    if (resolvedPrevPrice !== null) {
+      item.previousPrice = resolvedPrevPrice;
+      item.previousScannedAt = resolvedPrevScannedAt;
+      item.previousCheckDate = resolvedPrevDate;
+      item.previousCheckRelative = resolvedPrevRelative;
+      item.priceDelta = computePriceDelta(numericPrice, resolvedPrevPrice, {
+        previousDate: resolvedPrevDate,
+        previousRelative: resolvedPrevRelative,
+        previousScannedAt: resolvedPrevScannedAt,
+        source: 'live_sync',
+      });
+    } else {
+      item.previousPrice = null;
+      item.previousScannedAt = null;
+      item.previousCheckDate = null;
+      item.previousCheckRelative = null;
+      item.priceDelta = null;
+    }
 
     const cond = scanEvent.condition || item.rawCondition || 'NM';
     const country = scanEvent.sellerCountry || item.rawLocation || 'DE';

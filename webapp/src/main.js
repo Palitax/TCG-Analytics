@@ -1,7 +1,7 @@
 import { supabase, SUPABASE_URL, SUPABASE_ANON_KEY } from './supabase.js';
 import { animate } from 'motion';
 import { Chart, registerables } from 'chart.js';
-import { BulkScanner } from './bulk-scanner.js';
+import { BulkScanner, computePriceDelta } from './bulk-scanner.js';
 import { SetBuilder, calculateMaxPossibleSets, getCardIdentityKey } from './set-builder.js';
 import { StreamOverlay } from './stream-overlay.js';
 import { extractCardCode, parseCardCodeComponents } from './csv-parser.js';
@@ -45,6 +45,13 @@ let streamOverlayInstance = null;
 let bulkScannerInstance = new BulkScanner();
 let setBuilderInstance = new SetBuilder();
 let bulkScanPriceFilter = 'all'; // 'all' | 'no-cm-price' | 'has-cm-price'
+let bulkDeltaDisplayMode = 'percent'; // 'percent' | 'eur'
+try {
+  const savedDeltaMode = localStorage.getItem('bulk_delta_display_mode');
+  if (savedDeltaMode === 'eur' || savedDeltaMode === 'percent') {
+    bulkDeltaDisplayMode = savedDeltaMode;
+  }
+} catch (err) {}
 const bulkPendingCmRefreshMap = new Map(); // itemId -> { item, openedAt, cardCode }
 const bulkRefreshingIds = new Set(); // itemIds currently refreshing on focus return
 const bulkRecentlyRefreshedIds = new Set(); // itemIds recently updated via auto-refresh
@@ -64,6 +71,114 @@ function formatBulkEuro(value) {
   const num = Number(value);
   if (!isFinite(num)) return '0,00 €';
   return `${num.toFixed(2).replace('.', ',')} €`;
+}
+
+function formatBulkDeltaPercent(diffPercent, direction) {
+  if (direction === 'unchanged') return '0,0 %';
+  if (diffPercent === null || diffPercent === undefined || !Number.isFinite(Number(diffPercent))) {
+    return null;
+  }
+  const abs = Math.abs(Number(diffPercent));
+  const sign = direction === 'up' ? '+' : '-';
+  const formatted =
+    abs < 0.1
+      ? abs.toFixed(2)
+      : abs >= 100
+        ? Math.round(abs).toString()
+        : abs.toFixed(1);
+  return `${sign}${formatted.replace('.', ',')} %`;
+}
+
+function formatBulkDeltaEuro(diffEur, direction) {
+  if (direction === 'unchanged') return '0,00 €';
+  const abs = Math.abs(Number(diffEur));
+  if (!Number.isFinite(abs)) return '0,00 €';
+  const sign = direction === 'up' ? '+' : '-';
+  return `${sign}${abs.toFixed(2).replace('.', ',')} €`;
+}
+
+function formatBulkRelativeGerman(relativeStr, dateStr) {
+  if (!relativeStr && !dateStr) return '';
+  if (relativeStr === 'Today') return 'heute';
+  if (relativeStr === '1 day ago') return 'vor 1 Tag';
+  const daysMatch = typeof relativeStr === 'string' && relativeStr.match(/^(\d+)\s+days\s+ago$/i);
+  if (daysMatch) return `vor ${daysMatch[1]} Tagen`;
+  return relativeStr || dateStr || '';
+}
+
+function getBulkDeltaPresentation(item, mode = bulkDeltaDisplayMode) {
+  const delta = item?.priceDelta;
+  if (!delta || item.isManualPrice || !hasBulkCardmarketPrice(item)) return null;
+
+  const pctText = formatBulkDeltaPercent(delta.diffPercent, delta.direction);
+  const eurText = formatBulkDeltaEuro(delta.diffEur, delta.direction);
+  const useEur = mode === 'eur' || pctText === null;
+  const displayText = useEur ? eurText : pctText;
+  const dirClass =
+    delta.direction === 'up'
+      ? 'is-up'
+      : delta.direction === 'down'
+        ? 'is-down'
+        : 'is-flat';
+
+  const prevAgeLabel = formatBulkRelativeGerman(delta.previousRelative, delta.previousDate);
+  const prevAgeSuffix = prevAgeLabel ? ` (${prevAgeLabel})` : '';
+  const prevFormatted = formatBulkEuro(delta.previousPrice);
+  const currFormatted = formatBulkEuro(delta.currentPrice);
+  const toggleHint = useEur ? 'Klick für Anzeige in %' : 'Klick für Anzeige in €';
+
+  let tooltip = '';
+  let ariaLabel = '';
+  if (delta.direction === 'unchanged') {
+    tooltip = `Preis unverändert: ${currFormatted} vs. ${prevFormatted}${prevAgeSuffix} • ${toggleHint}`;
+    ariaLabel = `${displayText} – Preis unverändert gegenüber ${prevFormatted}. ${toggleHint}`;
+  } else {
+    const dirWord = delta.direction === 'up' ? 'gestiegen' : 'gesunken';
+    const pairSummary = pctText ? `${eurText} / ${pctText}` : eurText;
+    tooltip = `Vorher: ${prevFormatted}${prevAgeSuffix} → Jetzt: ${currFormatted} (${pairSummary}) • ${toggleHint}`;
+    ariaLabel = `${displayText} – Preis ${dirWord} von ${prevFormatted} auf ${currFormatted}. ${toggleHint}`;
+  }
+
+  let iconSvg = '';
+  if (delta.direction === 'up') {
+    iconSvg = `<svg class="bulk-delta-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m6 11 6-6 6 6"/></svg>`;
+  } else if (delta.direction === 'down') {
+    iconSvg = `<svg class="bulk-delta-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="m18 13-6 6-6-6"/></svg>`;
+  } else {
+    iconSvg = `<svg class="bulk-delta-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 9.5h14"/><path d="M5 14.5h14"/></svg>`;
+  }
+
+  return {
+    displayText,
+    pctText,
+    eurText,
+    useEur,
+    dirClass,
+    tooltip,
+    ariaLabel,
+    iconSvg,
+    direction: delta.direction,
+  };
+}
+
+function buildBulkPriceDeltaButtonHtml(item, isFresh = false) {
+  const pres = getBulkDeltaPresentation(item, bulkDeltaDisplayMode);
+  if (!pres) return '';
+  const safeTooltip = pres.tooltip.replace(/"/g, '&quot;');
+  const safeAria = pres.ariaLabel.replace(/"/g, '&quot;');
+  return `
+    <button
+      type="button"
+      class="bulk-price-delta-btn ${pres.dirClass}${isFresh ? ' is-fresh' : ''}"
+      data-delta-item-id="${item.id}"
+      aria-pressed="${pres.useEur ? 'true' : 'false'}"
+      aria-label="${safeAria}"
+      title="${safeTooltip}"
+    >
+      ${pres.iconSvg}
+      <span class="bulk-delta-value">${pres.displayText}</span>
+    </button>
+  `;
 }
 
 function calculateBulkPipelineStats(items = []) {
@@ -182,6 +297,13 @@ async function refreshBulkItemsFromExternalCm({ triggerEvent = null, fromFocusRe
       const prevPrice = hasBulkCardmarketPrice(item) ? Number(item.lastPrice) : null;
       const prevStatus = item.status;
       const prevDate = item.lastCheckDate;
+      const beforeSnapshot = {
+        price: prevPrice,
+        checkDate: item.lastCheckDate || null,
+        checkRelative: item.lastCheckRelative || null,
+        scannedAt: item.lastScannedAt || null,
+        source: item.priceSource || null
+      };
 
       const findEventForEntry = () => {
         const direct = bulkReceivedCmScanByItemId.get(item.id);
@@ -199,8 +321,10 @@ async function refreshBulkItemsFromExternalCm({ triggerEvent = null, fromFocusRe
         return null;
       };
 
+      let matchedEvUsed = null;
       const checkOnce = async () => {
         const matchedEv = findEventForEntry();
+        if (matchedEv) matchedEvUsed = matchedEv;
         await bulkScannerInstance.enrichItemWithMarketData(item);
 
         const dbHasPrice = hasBulkCardmarketPrice(item);
@@ -215,7 +339,7 @@ async function refreshBulkItemsFromExternalCm({ triggerEvent = null, fromFocusRe
             dbIsS3Fallback ||
             (prevPrice !== null && Math.abs(Number(item.lastPrice) - evPrice) > 0.004 && Math.abs(Number(item.lastPrice) - prevPrice) <= 0.004);
           if (needsDirectApply) {
-            await bulkScannerInstance.applyExternalCmScan(item, matchedEv);
+            await bulkScannerInstance.applyExternalCmScan(item, matchedEv, beforeSnapshot);
           }
           if (matchedEv.ts > lastProcessedExternalCmTs) {
             lastProcessedExternalCmTs = matchedEv.ts;
@@ -239,12 +363,35 @@ async function refreshBulkItemsFromExternalCm({ triggerEvent = null, fromFocusRe
       }
 
       const nowHasPrice = hasBulkCardmarketPrice(item);
+
+      // Ensure delta is populated even when DB only had 1 scan (e.g., 24h cooldown unchanged check, or upgraded from S3 guide)
+      if (nowHasPrice && !item.isManualPrice && !item.priceDelta) {
+        const fallbackPrevPrice =
+          matchedEvUsed && matchedEvUsed.previousPrice !== null && matchedEvUsed.previousPrice !== undefined && !isNaN(Number(matchedEvUsed.previousPrice))
+            ? Number(matchedEvUsed.previousPrice)
+            : beforeSnapshot.price;
+        if (fallbackPrevPrice !== null && (matchedEvUsed || item.lastCheckDate !== beforeSnapshot.checkDate || Math.abs(Number(item.lastPrice) - fallbackPrevPrice) > 0.004)) {
+          item.previousPrice = fallbackPrevPrice;
+          item.previousCheckDate = beforeSnapshot.checkDate;
+          item.previousCheckRelative =
+            beforeSnapshot.checkRelative || (beforeSnapshot.source === 'cm_s3_guide' ? 'CM S3 Guide' : null);
+          item.previousScannedAt = beforeSnapshot.scannedAt;
+          item.priceDelta = computePriceDelta(item.lastPrice, fallbackPrevPrice, {
+            previousDate: item.previousCheckDate,
+            previousRelative: item.previousCheckRelative,
+            previousScannedAt: item.previousScannedAt,
+            source: beforeSnapshot.source === 'cm_s3_guide' ? 's3_fallback' : 'live_sync'
+          });
+        }
+      }
+
       const changed =
         nowHasPrice &&
         (prevPrice === null ||
           Math.abs(Number(item.lastPrice) - prevPrice) > 0.004 ||
           item.lastCheckDate !== prevDate ||
-          prevStatus !== item.status);
+          prevStatus !== item.status ||
+          Boolean(matchedEvUsed));
 
       if (changed) {
         bulkRecentlyRefreshedIds.add(item.id);
@@ -270,7 +417,13 @@ async function refreshBulkItemsFromExternalCm({ triggerEvent = null, fromFocusRe
   if (updatedItems.length === 1) {
     const u = updatedItems[0];
     const label = u.nameDe || u.detectedName || u.rawName || u.detectedCode || 'Karte';
-    showToast(`CM-Preis geladen: ${label} → ${formatBulkEuro(u.lastPrice)}`);
+    const pres = getBulkDeltaPresentation(u, bulkDeltaDisplayMode);
+    if (pres) {
+      const pair = pres.pctText && pres.direction !== 'unchanged' ? `${pres.eurText} / ${pres.pctText}` : pres.displayText;
+      showToast(`CM-Sync: ${label} → ${formatBulkEuro(u.lastPrice)} (${pair})`);
+    } else {
+      showToast(`CM-Preis geladen: ${label} → ${formatBulkEuro(u.lastPrice)}`);
+    }
   } else if (updatedItems.length > 1) {
     showToast(`${updatedItems.length} CM-Preise automatisch aktualisiert!`);
   }
@@ -4990,6 +5143,10 @@ function renderBulkScanTab(container) {
           </div>
           <div class="bulk-filter-meta">
             <span class="bulk-auto-refresh-pill" id="bulk-auto-refresh-status" aria-live="polite" style="display: none;"></span>
+            <div class="bulk-delta-unit-switch" id="bulk-delta-unit-toggle" role="group" aria-label="Preisänderung anzeigen in Prozent oder Euro" style="display: none;">
+              <button type="button" class="bulk-delta-unit-opt ${bulkDeltaDisplayMode === 'percent' ? 'active' : ''}" data-delta-unit="percent" aria-pressed="${bulkDeltaDisplayMode === 'percent' ? 'true' : 'false'}" title="Preisänderung in Prozent anzeigen">Δ %</button>
+              <button type="button" class="bulk-delta-unit-opt ${bulkDeltaDisplayMode === 'eur' ? 'active' : ''}" data-delta-unit="eur" aria-pressed="${bulkDeltaDisplayMode === 'eur' ? 'true' : 'false'}" title="Preisänderung in Euro anzeigen">Δ €</button>
+            </div>
             <span class="bulk-visible-count" id="bulk-visible-count">0 Karten angezeigt</span>
           </div>
         </div>
@@ -5042,7 +5199,54 @@ function renderBulkScanTab(container) {
   const filterCountMissing = wrapper.querySelector('#bulk-filter-count-missing');
   const filterCountPriced = wrapper.querySelector('#bulk-filter-count-priced');
   const autoRefreshStatusEl = wrapper.querySelector('#bulk-auto-refresh-status');
+  const deltaUnitToggleEl = wrapper.querySelector('#bulk-delta-unit-toggle');
   const visibleCountEl = wrapper.querySelector('#bulk-visible-count');
+
+  function syncDeltaUnitToggleUi(items = bulkScannerInstance.scanItems || []) {
+    if (!deltaUnitToggleEl) return;
+    const hasAnyDelta = items.some((it) => Boolean(it && it.priceDelta && !it.isManualPrice && hasBulkCardmarketPrice(it)));
+    deltaUnitToggleEl.style.display = hasAnyDelta ? 'inline-flex' : 'none';
+    deltaUnitToggleEl.querySelectorAll('[data-delta-unit]').forEach((btn) => {
+      const isAct = btn.getAttribute('data-delta-unit') === bulkDeltaDisplayMode;
+      btn.classList.toggle('active', isAct);
+      btn.setAttribute('aria-pressed', isAct ? 'true' : 'false');
+    });
+  }
+
+  function setBulkDeltaDisplayMode(nextMode) {
+    const resolved = nextMode === 'eur' || nextMode === 'percent'
+      ? nextMode
+      : (bulkDeltaDisplayMode === 'percent' ? 'eur' : 'percent');
+    bulkDeltaDisplayMode = resolved;
+    try {
+      localStorage.setItem('bulk_delta_display_mode', resolved);
+    } catch (e) {}
+
+    const itemsById = new Map((bulkScannerInstance.scanItems || []).map((it) => [String(it.id), it]));
+    tbody.querySelectorAll('.bulk-price-delta-btn[data-delta-item-id]').forEach((btn) => {
+      const id = btn.getAttribute('data-delta-item-id');
+      const item = itemsById.get(String(id));
+      const pres = getBulkDeltaPresentation(item, resolved);
+      if (!pres) return;
+      const valSpan = btn.querySelector('.bulk-delta-value');
+      if (valSpan) valSpan.textContent = pres.displayText;
+      btn.setAttribute('aria-pressed', pres.useEur ? 'true' : 'false');
+      btn.setAttribute('aria-label', pres.ariaLabel);
+      btn.setAttribute('title', pres.tooltip);
+    });
+    syncDeltaUnitToggleUi(bulkScannerInstance.scanItems || []);
+  }
+
+  if (deltaUnitToggleEl) {
+    deltaUnitToggleEl.querySelectorAll('[data-delta-unit]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const targetMode = btn.getAttribute('data-delta-unit');
+        if (targetMode && targetMode !== bulkDeltaDisplayMode) {
+          setBulkDeltaDisplayMode(targetMode);
+        }
+      });
+    });
+  }
 
   function updateAutoRefreshStatus(state, count = 0) {
     if (!autoRefreshStatusEl) return;
@@ -5167,14 +5371,46 @@ function renderBulkScanTab(container) {
       const items = bulkScannerInstance.scanItems;
       const CONCURRENCY = 6;
       let currentIndex = 0;
+      let refreshedCount = 0;
       const worker = async () => {
         while (currentIndex < items.length) {
           const idx = currentIndex++;
-          await bulkScannerInstance.enrichItemWithMarketData(items[idx]);
+          const it = items[idx];
+          const beforeSnap = {
+            price: hasBulkCardmarketPrice(it) ? Number(it.lastPrice) : null,
+            checkDate: it.lastCheckDate || null,
+            checkRelative: it.lastCheckRelative || null,
+            scannedAt: it.lastScannedAt || null,
+            source: it.priceSource || null
+          };
+          await bulkScannerInstance.enrichItemWithMarketData(it);
+          const nowHas = hasBulkCardmarketPrice(it);
+          const dateChanged = it.lastCheckDate !== beforeSnap.checkDate;
+          const priceChanged = nowHas && beforeSnap.price !== null && Math.abs(Number(it.lastPrice) - beforeSnap.price) > 0.004;
+          if (nowHas && !it.isManualPrice && !it.priceDelta && beforeSnap.price !== null && (priceChanged || dateChanged)) {
+            it.previousPrice = beforeSnap.price;
+            it.previousCheckDate = beforeSnap.checkDate;
+            it.previousCheckRelative =
+              beforeSnap.checkRelative || (beforeSnap.source === 'cm_s3_guide' ? 'CM S3 Guide' : null);
+            it.previousScannedAt = beforeSnap.scannedAt;
+            it.priceDelta = computePriceDelta(it.lastPrice, beforeSnap.price, {
+              previousDate: it.previousCheckDate,
+              previousRelative: it.previousCheckRelative,
+              previousScannedAt: it.previousScannedAt,
+              source: beforeSnap.source === 'cm_s3_guide' ? 's3_fallback' : 'live_sync'
+            });
+          }
+          if (nowHas && (beforeSnap.price === null || priceChanged || dateChanged)) {
+            bulkRecentlyRefreshedIds.add(it.id);
+            refreshedCount++;
+          }
         }
       };
       await Promise.all(Array.from({ length: Math.min(CONCURRENCY, items.length) }, () => worker()));
       renderResults(bulkScannerInstance.scanItems);
+      if (refreshedCount > 0) {
+        showToast(`${refreshedCount} ${refreshedCount === 1 ? 'Preis' : 'Preise'} aus DB aktualisiert!`);
+      }
 
       // If Stream Overlay is currently active, sync updated queue to cloud & connected devices
       if (activeStreamQueue && activeStreamQueue.length > 0) {
@@ -5308,6 +5544,7 @@ function renderBulkScanTab(container) {
 
   function renderResults(items) {
     updatePipelineSummaryAndFilters(items);
+    syncDeltaUnitToggleUi(items);
     tbody.innerHTML = '';
 
     const visibleEntries = items
@@ -5381,6 +5618,8 @@ function renderBulkScanTab(container) {
           ? 'is-db'
           : 'is-empty';
 
+      const deltaButtonHtml = buildBulkPriceDeltaButtonHtml(item, isRecentlyUpdated);
+
       const priceCellHtml = isRefreshingThisRow
         ? `<div class="bulk-price-checking"><span class="bulk-mini-spinner" aria-hidden="true"></span><span>Prüfe CM...</span></div>`
         : `
@@ -5400,7 +5639,8 @@ function renderBulkScanTab(container) {
               <span class="bulk-price-currency">€</span>
             </div>
             ${isManualPrice ? `<button type="button" class="btn-reset-manual-price" title="Manuellen Preis entfernen & wieder DB-Preis laden" aria-label="Manuellen Preis zurücksetzen">↺</button>` : ''}
-            ${isRecentlyUpdated ? `<span class="bulk-new-price-pill">Neu</span>` : ''}
+            ${deltaButtonHtml}
+            ${isRecentlyUpdated && !deltaButtonHtml ? `<span class="bulk-new-price-pill">Neu</span>` : ''}
           </div>
         `;
 
@@ -5638,6 +5878,14 @@ function renderBulkScanTab(container) {
         });
       }
 
+      const deltaToggleBtn = tr.querySelector('.bulk-price-delta-btn');
+      if (deltaToggleBtn) {
+        deltaToggleBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          setBulkDeltaDisplayMode();
+        });
+      }
+
       const manualPriceInput = tr.querySelector('.manual-price-input');
       const btnResetManualPrice = tr.querySelector('.btn-reset-manual-price');
       const checkDetailsCell = tr.querySelector('.bulk-check-details-cell');
@@ -5754,6 +6002,7 @@ function renderBulkScanTab(container) {
           item.lastPrice = parsedPrice;
           item.isManualPrice = true;
           item.priceSource = 'manual';
+          item.priceDelta = null;
           item.status = 'matched';
           item.lastCheckRelative = 'Manuell';
           item.filterInfo = 'Manuell hinterlegt';
