@@ -4,3 +4,6 @@ node_modules/
 *.pem
 *.private
 _metadata/
+.env
+.env.local
+.env.*.local
