@@ -206,9 +206,32 @@ export class StreamOverlay {
     this.onChange = options.onChange || null;
     this.onSyncRequest = options.onSyncRequest || null;
     this.onOpenExternalCm = options.onOpenExternalCm || null;
+    this.getCardVote = typeof options.getCardVote === 'function' ? options.getCardVote : null;
+    this.onRateCard = typeof options.onRateCard === 'function' ? options.onRateCard : null;
     this.keyListener = null;
 
     this.bindKeyboardShortcuts();
+  }
+
+  resolveVoteForCard(card) {
+    if (!card) return null;
+    if (this.getCardVote) {
+      const externalVote = this.getCardVote(card);
+      if (externalVote === 'up' || externalVote === 'down') return externalVote;
+      if (externalVote === null) return null;
+    }
+    return card.userVote === 'up' || card.userVote === 'down' ? card.userVote : null;
+  }
+
+  rateCard(card, vote) {
+    if (!card) return;
+    if (this.onRateCard) {
+      const nextVote = this.onRateCard(card, vote);
+      card.userVote = nextVote || null;
+    } else {
+      card.userVote = card.userVote === vote ? null : vote;
+    }
+    this.render();
   }
 
   setSyncStatus(status, text = '') {
@@ -798,9 +821,10 @@ export class StreamOverlay {
     const imageSrc = getProxiedImageUrl(rawImage);
     const langFlag = getLanguageFlag(card.rawLanguage);
     const metrics = calculateCardWhatnotMetrics(card, this.whatnotSettings);
+    const currentVote = this.resolveVoteForCard(card);
 
     return `
-      <div class="so-list-card-item ${isCurrent ? 'is-current' : ''} ${isSold ? 'is-sold' : ''}" data-card-idx="${originalIndex}">
+      <div class="so-list-card-item ${isCurrent ? 'is-current' : ''} ${isSold ? 'is-sold' : ''} ${currentVote === 'up' ? 'is-vote-up' : ''} ${currentVote === 'down' ? 'is-vote-down' : ''}" data-card-idx="${originalIndex}">
         <div class="so-list-index-badge">#${originalIndex + 1}</div>
         ${imageSrc ? `<img src="${imageSrc}" class="so-list-thumb" alt="${nameDe}" onerror="this.onerror=null; this.src='/logo.png';" />` : `
           <div class="so-list-thumb-placeholder">🃏</div>
@@ -822,9 +846,41 @@ export class StreamOverlay {
             ${isSold ? `<span class="so-list-status-badge sold">✓ Verkauft ${soldPriceDisplay ? `(${soldPriceDisplay})` : ''}</span>` : ''}
           </div>
         </div>
-        <div class="so-list-price">
-          <div>${soldPriceDisplay || priceDisplay}</div>
-          <div style="font-size: 0.6875rem; color: #71717a; font-weight: 500;">${soldPriceDisplay ? 'Verkaufspreis' : 'CM Preis'}</div>
+        <div class="so-list-right-col">
+          <div class="so-list-vote-actions" role="group" aria-label="Karte bewerten">
+            <button
+              type="button"
+              class="so-list-vote-btn is-up ${currentVote === 'up' ? 'is-active' : ''}"
+              data-list-vote="up"
+              data-card-idx="${originalIndex}"
+              aria-pressed="${currentVote === 'up' ? 'true' : 'false'}"
+              title="Upvote / Favorit (auch im Kenzo Tool grün)"
+              aria-label="Upvote für ${nameDe}"
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="${currentVote === 'up' ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M7 10v12" />
+                <path d="M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              class="so-list-vote-btn is-down ${currentVote === 'down' ? 'is-active' : ''}"
+              data-list-vote="down"
+              data-card-idx="${originalIndex}"
+              aria-pressed="${currentVote === 'down' ? 'true' : 'false'}"
+              title="Downvote (auch im Kenzo Tool rot)"
+              aria-label="Downvote für ${nameDe}"
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="${currentVote === 'down' ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M17 14V2" />
+                <path d="M9 18.12 10 14H4.17a2 2 0 0 1-1.92-2.56l2.33-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.76a2 2 0 0 0-1.79 1.11L12 22a3.13 3.13 0 0 1-3-3.88Z" />
+              </svg>
+            </button>
+          </div>
+          <div class="so-list-price">
+            <div>${soldPriceDisplay || priceDisplay}</div>
+            <div style="font-size: 0.6875rem; color: #71717a; font-weight: 500;">${soldPriceDisplay ? 'Verkaufspreis' : 'CM Preis'}</div>
+          </div>
         </div>
       </div>
     `;
@@ -1322,6 +1378,7 @@ export class StreamOverlay {
 
     const showBuyIn = this.whatnotSettings.showBuyIn;
     const buyInSourceLabel = currentCard.buyInSource === 'csv' ? 'CSV' : (metrics.buyInPrice !== null ? 'Manuell' : 'Optional');
+    const activeVote = this.resolveVoteForCard(currentCard);
 
     this.container.innerHTML = `
       <div class="stream-overlay-active glass-panel ${this.isFullscreen ? 'is-fullscreen' : ''}">
@@ -1403,7 +1460,37 @@ export class StreamOverlay {
                   </div>
                 ` : ''}
               </div>
-              <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+              <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                <div class="so-vote-group" role="group" aria-label="Karte bewerten">
+                  <button
+                    type="button"
+                    id="so-vote-up-btn"
+                    class="so-vote-btn is-up ${activeVote === 'up' ? 'is-active' : ''}"
+                    aria-pressed="${activeVote === 'up' ? 'true' : 'false'}"
+                    title="Grüner Daumen hoch: In Upvotes speichern & an Kenzo Tool senden"
+                    aria-label="Karte positiv bewerten (Upvote)"
+                  >
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="${activeVote === 'up' ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M7 10v12" />
+                      <path d="M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z" />
+                    </svg>
+                    <span>${activeVote === 'up' ? 'Upvoted' : 'Gut'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    id="so-vote-down-btn"
+                    class="so-vote-btn is-down ${activeVote === 'down' ? 'is-active' : ''}"
+                    aria-pressed="${activeVote === 'down' ? 'true' : 'false'}"
+                    title="Roter Daumen runter: In Downvotes speichern & an Kenzo Tool senden"
+                    aria-label="Karte negativ bewerten (Downvote)"
+                  >
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="${activeVote === 'down' ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M17 14V2" />
+                      <path d="M9 18.12 10 14H4.17a2 2 0 0 1-1.92-2.56l2.33-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.76a2 2 0 0 0-1.79 1.11L12 22a3.13 3.13 0 0 1-3-3.88Z" />
+                    </svg>
+                    <span>${activeVote === 'down' ? 'Downvoted' : 'Schlecht'}</span>
+                  </button>
+                </div>
                 <a href="${cmUrl}" target="_blank" rel="noopener noreferrer" id="so-cm-external-link" class="btn btn-secondary btn-sm">
                   Cardmarket ↗
                 </a>
@@ -1702,6 +1789,20 @@ export class StreamOverlay {
       skipBtn.addEventListener('click', () => this.nextCard());
     }
 
+    const voteUpBtn = this.container.querySelector('#so-vote-up-btn');
+    if (voteUpBtn) {
+      voteUpBtn.addEventListener('click', () => {
+        this.rateCard(this.queue[this.currentIndex], 'up');
+      });
+    }
+
+    const voteDownBtn = this.container.querySelector('#so-vote-down-btn');
+    if (voteDownBtn) {
+      voteDownBtn.addEventListener('click', () => {
+        this.rateCard(this.queue[this.currentIndex], 'down');
+      });
+    }
+
     // Numpad button click listeners
     const numpadBtns = this.container.querySelectorAll('.so-numpad-btn');
     numpadBtns.forEach(btn => {
@@ -1818,10 +1919,20 @@ export class StreamOverlay {
       });
     }
 
-    // Card item click handler delegation
+    // Card item click handler delegation (handles inline vote buttons + jump-to-card)
     const scrollEl = this.container.querySelector('.so-list-scroll');
     if (scrollEl) {
       scrollEl.addEventListener('click', (e) => {
+        const voteBtn = e.target.closest('[data-list-vote]');
+        if (voteBtn) {
+          e.stopPropagation();
+          const vote = voteBtn.getAttribute('data-list-vote');
+          const idx = parseInt(voteBtn.getAttribute('data-card-idx'), 10);
+          if (!isNaN(idx) && this.queue[idx] && (vote === 'up' || vote === 'down')) {
+            this.rateCard(this.queue[idx], vote);
+          }
+          return;
+        }
         const itemEl = e.target.closest('.so-list-card-item');
         if (itemEl) {
           const idx = parseInt(itemEl.getAttribute('data-card-idx'), 10);

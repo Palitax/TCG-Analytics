@@ -12,6 +12,26 @@ import {
   searchCardmarketGuide,
   fetchCardmarketGuideHistory,
 } from './cardmarket-guide-service.js';
+import {
+  loadLocalCsvHistory,
+  getCsvHistoryEntries,
+  pullCsvHistoryFromCloud,
+  recordCsvHistoryEntry,
+  updateCsvHistoryEntry,
+  deleteCsvHistoryEntry,
+  downloadCsvHistoryEntry,
+  clearCsvHistoryMemory,
+} from './csv-history.js';
+import {
+  loadLocalCardRatings,
+  getAllCardRatings,
+  getRatingsByVote,
+  getCardVote,
+  setCardVote,
+  removeCardRatingById,
+  pullCardRatingsFromCloud,
+  clearCardRatingsMemory,
+} from './card-ratings.js';
 Chart.register(...registerables);
 
 // WebKit / motion animation safety wrapper
@@ -33,8 +53,33 @@ function safeAnimate(element, keyframes, options) {
 // Global state variables
 let currentUser = null;
 let currentView = 'loading'; // 'loading', 'login', 'dashboard', 'detail'
-let activeDashboardTab = 'watchlist'; // 'watchlist', 'collection', 'analytics', 'bulk-scan', or 'stream-overlay'
+let activeDashboardTab = 'watchlist'; // 'watchlist', 'collection', 'analytics', 'bulk-scan', 'csv-history', 'ratings', or 'stream-overlay'
 let lastOriginScreen = 'watchlist';
+let lastUploadedCsvMeta = null; // { fileName, uploadedAt }
+let pendingBulkCsvImport = null; // { csvText, fileName, uploadedAt }
+let activeRatingsSubTab = 'up'; // 'up' | 'down'
+let csvHistoryFilter = 'all'; // 'all' | 'download' | 'upload'
+let csvHistorySearch = '';
+let ratingsSearchQuery = '';
+let editingCsvHistoryId = null;
+
+function isInternalMarkedRecord(item) {
+  if (!item) return true;
+  if (
+    item.card_id === '__STREAM_QUEUE__' ||
+    item.card_id === '__CSV_HISTORY__' ||
+    item.card_id === '__CARD_RATINGS__' ||
+    item.tcg === 'StreamQueue' ||
+    item.tcg === 'CsvHistory' ||
+    item.tcg === 'CardRatings'
+  ) {
+    return true;
+  }
+  if (item.card_id && item.card_id.startsWith('STREAM_')) {
+    return true;
+  }
+  return false;
+}
 let activeStreamQueue = [];
 let activeStreamIndex = 0;
 let activeStreamUpdatedAt = 0;
@@ -738,14 +783,15 @@ function loadCachedUserData(userId) {
   } catch (e) {}
 
   try {
+    loadLocalCsvHistory(userId);
+    loadLocalCardRatings(userId);
+  } catch (e) {}
+
+  try {
     const cachedMarked = localStorage.getItem(`cache_marked_${userId}`);
     if (cachedMarked) {
       const parsed = JSON.parse(cachedMarked);
-      markedCards = (parsed || []).filter(item => 
-        item.card_id !== '__STREAM_QUEUE__' && 
-        item.tcg !== 'StreamQueue' && 
-        (!item.card_id || !item.card_id.startsWith('STREAM_'))
-      );
+      markedCards = (parsed || []).filter((item) => !isInternalMarkedRecord(item));
     }
 
     const cachedColl = localStorage.getItem(`cache_coll_${userId}`);
@@ -767,11 +813,7 @@ function saveCachedUserData(userId) {
   if (!userId) return;
   saveCachedStreamQueue(userId);
   try {
-    const cleanMarked = (markedCards || []).filter(item => 
-      item.card_id !== '__STREAM_QUEUE__' && 
-      item.tcg !== 'StreamQueue' && 
-      (!item.card_id || !item.card_id.startsWith('STREAM_'))
-    );
+    const cleanMarked = (markedCards || []).filter((item) => !isInternalMarkedRecord(item));
     localStorage.setItem(`cache_marked_${userId}`, JSON.stringify(cleanMarked));
     localStorage.setItem(`cache_coll_${userId}`, JSON.stringify(collectionCards));
     localStorage.setItem(`cache_hist_${userId}`, JSON.stringify(collectionValueHistory));
@@ -988,11 +1030,7 @@ function cleanupDetailKeydownListener() {
 
 // Helper to get filtered & sorted Watchlist cards according to user active filters and sort choice
 function getSortedWatchlistCards() {
-  let sortedCards = (markedCards || []).filter(item => 
-    item.card_id !== '__STREAM_QUEUE__' && 
-    item.tcg !== 'StreamQueue' && 
-    (!item.card_id || !item.card_id.startsWith('STREAM_'))
-  );
+  let sortedCards = (markedCards || []).filter((item) => !isInternalMarkedRecord(item));
   if (activeSearchQuery && activeSearchQuery.trim()) {
     const q = activeSearchQuery.toLowerCase();
     const qWords = q.replace(/[-_]/g, ' ').split(/\s+/).filter(Boolean);
@@ -1660,11 +1698,37 @@ async function init() {
 
     if (activeDashboardTab === 'stream-overlay') {
       document.dispatchEvent(new CustomEvent('TCG_TRACKER_GET_LAST_CM_SCAN'));
+      pullCardRatingsFromCloud(currentUser.id).then(() => {
+        updateDashboardTabCounts();
+        streamOverlayInstance?.render();
+      }).catch(() => {});
       if (streamPendingCmRefreshItem) {
         refreshStreamItemFromExternalCm(latestExternalCmScanEvent);
       } else {
         pullLatestStreamQueueFromCloud({ metaOnly: false });
       }
+      return;
+    }
+
+    if (activeDashboardTab === 'csv-history') {
+      pullCsvHistoryFromCloud(currentUser.id).then(() => {
+        updateDashboardTabCounts();
+        const tabContentWrapper = document.getElementById('dashboard-tab-content');
+        if (tabContentWrapper && currentView === 'dashboard' && activeDashboardTab === 'csv-history') {
+          renderCsvHistoryTab(tabContentWrapper);
+        }
+      }).catch(() => {});
+      return;
+    }
+
+    if (activeDashboardTab === 'ratings') {
+      pullCardRatingsFromCloud(currentUser.id).then(() => {
+        updateDashboardTabCounts();
+        const tabContentWrapper = document.getElementById('dashboard-tab-content');
+        if (tabContentWrapper && currentView === 'dashboard' && activeDashboardTab === 'ratings') {
+          renderRatingsTab(tabContentWrapper);
+        }
+      }).catch(() => {});
       return;
     }
 
@@ -1960,11 +2024,7 @@ async function fetchMarkedCards() {
     } catch (purgeErr) {}
 
 
-    listData = (listData || []).filter(item => 
-      item.card_id !== '__STREAM_QUEUE__' && 
-      item.tcg !== 'StreamQueue' && 
-      (!item.card_id || !item.card_id.startsWith('STREAM_'))
-    );
+    listData = (listData || []).filter((item) => !isInternalMarkedRecord(item));
     const orderKey = `watchlist_order_${currentUser.id}`;
     let savedOrder = [];
     try {
@@ -2122,7 +2182,16 @@ async function navigate(path, pushState = true) {
   }
 
   // Navigate to dashboard tabs instantly
-  if (pathname === '/' || pathname === '/watchlist' || pathname === '/analytics' || pathname === '/collection' || pathname === '/bulk-scan' || pathname === '/stream-overlay') {
+  if (
+    pathname === '/' ||
+    pathname === '/watchlist' ||
+    pathname === '/analytics' ||
+    pathname === '/collection' ||
+    pathname === '/bulk-scan' ||
+    pathname === '/csv-history' ||
+    pathname === '/ratings' ||
+    pathname === '/stream-overlay'
+  ) {
     if (pathname === '/analytics' || pathname === '/search') {
       activeDashboardTab = 'analytics';
       lastOriginScreen = 'analytics';
@@ -2132,6 +2201,12 @@ async function navigate(path, pushState = true) {
     } else if (pathname === '/bulk-scan') {
       activeDashboardTab = 'bulk-scan';
       lastOriginScreen = 'bulk-scan';
+    } else if (pathname === '/csv-history') {
+      activeDashboardTab = 'csv-history';
+      lastOriginScreen = 'csv-history';
+    } else if (pathname === '/ratings') {
+      activeDashboardTab = 'ratings';
+      lastOriginScreen = 'ratings';
     } else if (pathname === '/stream-overlay') {
       activeDashboardTab = 'stream-overlay';
       lastOriginScreen = 'stream-overlay';
@@ -2175,6 +2250,10 @@ async function navigate(path, pushState = true) {
         renderCollectionTab(existingTabWrapper);
       } else if (activeDashboardTab === 'bulk-scan') {
         renderBulkScanTab(existingTabWrapper);
+      } else if (activeDashboardTab === 'csv-history') {
+        renderCsvHistoryTab(existingTabWrapper);
+      } else if (activeDashboardTab === 'ratings') {
+        renderRatingsTab(existingTabWrapper);
       } else if (activeDashboardTab === 'stream-overlay') {
         renderStreamOverlayTab(existingTabWrapper);
       } else {
@@ -2191,7 +2270,9 @@ async function navigate(path, pushState = true) {
 
       Promise.all([
         fetchMarkedCards(),
-        fetchCollectionCards()
+        fetchCollectionCards(),
+        pullCsvHistoryFromCloud(currentUser.id),
+        pullCardRatingsFromCloud(currentUser.id)
       ]).then(() => {
         lastDataFetchTime = Date.now();
         showLoadingProgress(false);
@@ -2207,6 +2288,12 @@ async function navigate(path, pushState = true) {
             renderCollectionTab(tabContentWrapper);
           } else if (activeDashboardTab === 'bulk-scan') {
             renderBulkScanTab(tabContentWrapper);
+          } else if (activeDashboardTab === 'csv-history') {
+            renderCsvHistoryTab(tabContentWrapper);
+          } else if (activeDashboardTab === 'ratings') {
+            renderRatingsTab(tabContentWrapper);
+          } else if (activeDashboardTab === 'stream-overlay') {
+            streamOverlayInstance?.render();
           }
         }
       }).catch(err => {
@@ -2460,6 +2547,16 @@ function updateDashboardTabCounts() {
       labelNode.textContent = `Collection (${collectionCards.length})`;
     }
   }
+  const csvLabelNode = document.getElementById('tab-count-csv-history');
+  if (csvLabelNode) {
+    const count = getCsvHistoryEntries().length;
+    csvLabelNode.textContent = count > 0 ? `CSV-Verlauf (${count})` : 'CSV-Verlauf';
+  }
+  const ratingsLabelNode = document.getElementById('tab-count-ratings');
+  if (ratingsLabelNode) {
+    const count = getAllCardRatings().length;
+    ratingsLabelNode.textContent = count > 0 ? `Bewertungen (${count})` : 'Bewertungen';
+  }
 }
 
 // RENDER: Dashboard Panel
@@ -2472,6 +2569,10 @@ async function renderDashboard(container) {
     activeDashboardTab = 'analytics';
   } else if (currentHash.includes('bulk-scan')) {
     activeDashboardTab = 'bulk-scan';
+  } else if (currentHash.includes('csv-history')) {
+    activeDashboardTab = 'csv-history';
+  } else if (currentHash.includes('ratings')) {
+    activeDashboardTab = 'ratings';
   } else if (currentHash.includes('stream-overlay')) {
     activeDashboardTab = 'stream-overlay';
   } else {
@@ -2694,13 +2795,25 @@ async function renderDashboard(container) {
         Analytics
       </button>
       <button id="btn-tab-bulk-scan" class="cm-landing-btn ${activeDashboardTab === 'bulk-scan' ? 'active' : ''}">
-        <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" style="width: 14px; height: 14px;">
+        <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" style="width: 14px; height: 14px;" aria-hidden="true">
           <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
         </svg>
         Bulk Scan / CSV
       </button>
+      <button id="btn-tab-csv-history" class="cm-landing-btn ${activeDashboardTab === 'csv-history' ? 'active' : ''}">
+        <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" style="width: 14px; height: 14px;" aria-hidden="true">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+        </svg>
+        <span id="tab-count-csv-history">${getCsvHistoryEntries().length > 0 ? `CSV-Verlauf (${getCsvHistoryEntries().length})` : 'CSV-Verlauf'}</span>
+      </button>
+      <button id="btn-tab-ratings" class="cm-landing-btn ${activeDashboardTab === 'ratings' ? 'active' : ''}">
+        <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" style="width: 14px; height: 14px;" aria-hidden="true">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M14 9V5a3 3 0 00-3-3l-4 9v11h11.28a2 2 0 002-1.7l1.38-9a2 2 0 00-2-2.3H14zM7 22H4a2 2 0 01-2-2v-7a2 2 0 012-2h3" />
+        </svg>
+        <span id="tab-count-ratings">${getAllCardRatings().length > 0 ? `Bewertungen (${getAllCardRatings().length})` : 'Bewertungen'}</span>
+      </button>
       <button id="btn-tab-stream-overlay" class="cm-landing-btn ${activeDashboardTab === 'stream-overlay' ? 'active' : ''}">
-        <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" style="width: 14px; height: 14px;">
+        <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" style="width: 14px; height: 14px;" aria-hidden="true">
           <path stroke-linecap="round" stroke-linejoin="round" d="M12 18h.01M7 21h10a2 2 0 002-2V5a2 2 0 00-2-2H7a2 2 0 00-2 2v14a2 2 0 002 2z" />
         </svg>
         Stream Overlay
@@ -2718,6 +2831,8 @@ async function renderDashboard(container) {
   const btnCollection = buttonsSection.querySelector('#btn-tab-collection');
   const btnAnalytics = buttonsSection.querySelector('#btn-tab-analytics');
   const btnBulkScan = buttonsSection.querySelector('#btn-tab-bulk-scan');
+  const btnCsvHistory = buttonsSection.querySelector('#btn-tab-csv-history');
+  const btnRatings = buttonsSection.querySelector('#btn-tab-ratings');
   const btnStreamOverlay = buttonsSection.querySelector('#btn-tab-stream-overlay');
 
   const renderActiveTab = async () => {
@@ -2728,6 +2843,10 @@ async function renderDashboard(container) {
       renderCollectionTab(tabContentWrapper);
     } else if (activeDashboardTab === 'bulk-scan') {
       renderBulkScanTab(tabContentWrapper);
+    } else if (activeDashboardTab === 'csv-history') {
+      renderCsvHistoryTab(tabContentWrapper);
+    } else if (activeDashboardTab === 'ratings') {
+      renderRatingsTab(tabContentWrapper);
     } else if (activeDashboardTab === 'stream-overlay') {
       renderStreamOverlayTab(tabContentWrapper);
     } else {
@@ -2749,6 +2868,14 @@ async function renderDashboard(container) {
 
   btnBulkScan.addEventListener('click', () => {
     navigate('/bulk-scan');
+  });
+
+  btnCsvHistory.addEventListener('click', () => {
+    navigate('/csv-history');
+  });
+
+  btnRatings.addEventListener('click', () => {
+    navigate('/ratings');
   });
 
   btnStreamOverlay.addEventListener('click', () => {
@@ -5475,9 +5602,10 @@ function renderBulkScanTab(container) {
     }
   });
 
-  async function handleFile(file) {
-    if (!file) return;
+  async function processRawCsvText(text, fileName = 'upload.csv', { recordUpload = true, existingUploadedAt = null } = {}) {
+    if (!text) return;
     dropzone.style.display = 'none';
+    resultsArea.style.display = 'none';
     processingInd.style.display = 'block';
 
     const progressText = wrapper.querySelector('#bulk-progress-text');
@@ -5494,30 +5622,63 @@ function renderBulkScanTab(container) {
     };
 
     try {
+      bulkScanPriceFilter = 'all';
+      bulkPendingCmRefreshMap.clear();
+      bulkRefreshingIds.clear();
+      bulkRecentlyRefreshedIds.clear();
+      bulkReceivedCmScanByItemId.clear();
+      updateAutoRefreshStatus('idle', 0);
+
+      const items = await bulkScannerInstance.processCSVText(text, onProgress);
+      setBuilderInstance.clearAllSets(items);
+
+      const uploadTimestamp = existingUploadedAt || new Date().toISOString();
+      lastUploadedCsvMeta = {
+        fileName: fileName || 'upload.csv',
+        uploadedAt: uploadTimestamp,
+      };
+
+      if (recordUpload) {
+        const previewCards = (items || [])
+          .slice(0, 5)
+          .map((it) => it.nameDe || it.detectedName || it.rawName || it.detectedCode)
+          .filter(Boolean);
+        recordCsvHistoryEntry(currentUser?.id, {
+          displayName: String(fileName || 'CSV Upload').replace(/\.csv$/i, ''),
+          fileName: fileName || `upload_${Date.now()}.csv`,
+          actionType: 'upload',
+          sourceType: 'Bulk Scan Upload',
+          cardCount: Array.isArray(items) ? items.length : 0,
+          uploadedAt: uploadTimestamp,
+          downloadedAt: null,
+          previewCards,
+          csvContent: text,
+        });
+        updateDashboardTabCounts();
+      }
+
+      processingInd.style.display = 'none';
+      resultsArea.style.display = 'block';
+      btnNewUpload.style.display = 'inline-block';
+      renderResults(items);
+    } catch (err) {
+      console.error('Error processing CSV:', err);
+      alert('Fehler beim Verarbeiten der CSV-Datei: ' + err.message);
+      processingInd.style.display = 'none';
+      dropzone.style.display = 'block';
+    }
+  }
+
+  async function handleFile(file) {
+    if (!file) return;
+    dropzone.style.display = 'none';
+    processingInd.style.display = 'block';
+
+    try {
       const reader = new FileReader();
       reader.onload = async (event) => {
-        try {
-          const text = event.target.result;
-          bulkScanPriceFilter = 'all';
-          bulkPendingCmRefreshMap.clear();
-          bulkRefreshingIds.clear();
-          bulkRecentlyRefreshedIds.clear();
-          bulkReceivedCmScanByItemId.clear();
-          updateAutoRefreshStatus('idle', 0);
-
-          const items = await bulkScannerInstance.processCSVText(text, onProgress);
-          setBuilderInstance.clearAllSets(items);
-
-          processingInd.style.display = 'none';
-          resultsArea.style.display = 'block';
-          btnNewUpload.style.display = 'inline-block';
-          renderResults(items);
-        } catch (err) {
-          console.error('Error processing CSV:', err);
-          alert('Fehler beim Verarbeiten der CSV-Datei: ' + err.message);
-          processingInd.style.display = 'none';
-          dropzone.style.display = 'block';
-        }
+        const text = event.target.result;
+        await processRawCsvText(text, file.name || 'upload.csv', { recordUpload: true });
       };
       reader.onerror = (e) => {
         console.error('FileReader error:', e);
@@ -6041,8 +6202,15 @@ function renderBulkScanTab(container) {
     });
   }
 
-  // Restore state if scanned items already exist in memory
-  if (bulkScannerInstance.scanItems && bulkScannerInstance.scanItems.length > 0) {
+  // Auto-load CSV queued from CSV History tab, or restore scanned items in memory
+  if (pendingBulkCsvImport && pendingBulkCsvImport.csvText) {
+    const queued = pendingBulkCsvImport;
+    pendingBulkCsvImport = null;
+    processRawCsvText(queued.csvText, queued.fileName || 'verlauf.csv', {
+      recordUpload: false,
+      existingUploadedAt: queued.uploadedAt || null,
+    });
+  } else if (bulkScannerInstance.scanItems && bulkScannerInstance.scanItems.length > 0) {
     dropzone.style.display = 'none';
     resultsArea.style.display = 'block';
     btnNewUpload.style.display = 'inline-block';
@@ -6123,19 +6291,54 @@ function renderBulkScanTab(container) {
     }
   });
 
-  btnExportCsv.addEventListener('click', () => {
-    const hasWhatnot = bulkScannerInstance.scanItems.some(item => item.whatnot && (item.whatnot.titel || item.whatnot.unterkategorie));
-    const csvContent = hasWhatnot ? bulkScannerInstance.exportWhatnotCSV() : bulkScannerInstance.exportEnrichedCSV();
+  function triggerTrackedCsvDownload({ csvContent, fileName, sourceType, items = [], displayName = '' }) {
     if (!csvContent) return;
-
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.setAttribute('href', url);
-    link.setAttribute('download', hasWhatnot ? `whatnot_upload_${Date.now()}.csv` : `card_tracker_scans_${Date.now()}.csv`);
+    link.setAttribute('download', fileName);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+
+    const previewCards = (items || [])
+      .slice(0, 5)
+      .map((it) => it.nameDe || it.detectedName || it.rawName || it.detectedCode)
+      .filter(Boolean);
+    const fallbackName =
+      displayName ||
+      (lastUploadedCsvMeta?.fileName
+        ? `${lastUploadedCsvMeta.fileName.replace(/\.csv$/i, '')} (${sourceType})`
+        : fileName.replace(/\.csv$/i, ''));
+
+    recordCsvHistoryEntry(currentUser?.id, {
+      displayName: fallbackName,
+      fileName,
+      actionType: 'download',
+      sourceType,
+      cardCount: Array.isArray(items) ? items.length : 0,
+      uploadedAt: lastUploadedCsvMeta?.uploadedAt || null,
+      downloadedAt: new Date().toISOString(),
+      previewCards,
+      csvContent,
+    });
+    updateDashboardTabCounts();
+  }
+
+  btnExportCsv.addEventListener('click', () => {
+    const hasWhatnot = bulkScannerInstance.scanItems.some(item => item.whatnot && (item.whatnot.titel || item.whatnot.unterkategorie));
+    const csvContent = hasWhatnot ? bulkScannerInstance.exportWhatnotCSV() : bulkScannerInstance.exportEnrichedCSV();
+    if (!csvContent) return;
+    const fileName = hasWhatnot ? `whatnot_upload_${Date.now()}.csv` : `card_tracker_scans_${Date.now()}.csv`;
+    triggerTrackedCsvDownload({
+      csvContent,
+      fileName,
+      sourceType: hasWhatnot ? 'Whatnot CSV' : 'Standard CSV',
+      items: bulkScannerInstance.scanItems || [],
+    });
+    showToast('CSV heruntergeladen & im CSV-Verlauf gespeichert.');
   });
 
   /**
@@ -7173,14 +7376,14 @@ function renderBulkScanTab(container) {
         cardEl.querySelector('.btn-export-single-set').addEventListener('click', () => {
           const csvContent = setBuilderInstance.exportSetToWhatnotCSV(set);
           if (!csvContent) return;
-          const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-          const url = URL.createObjectURL(blob);
-          const link = document.createElement('a');
-          link.setAttribute('href', url);
-          link.setAttribute('download', `${set.name.replace(/[^A-Za-z0-9]/g, '_')}_whatnot.csv`);
-          document.body.appendChild(link);
-          link.click();
-          document.body.removeChild(link);
+          triggerTrackedCsvDownload({
+            csvContent,
+            fileName: `${set.name.replace(/[^A-Za-z0-9]/g, '_')}_whatnot.csv`,
+            displayName: `${set.name} (Whatnot CSV)`,
+            sourceType: 'Set Whatnot CSV',
+            items: set.cards || [],
+          });
+          showToast(`"${set.name}" heruntergeladen & im CSV-Verlauf gespeichert.`);
         });
 
         cardEl.querySelector('.btn-stream-single-set').addEventListener('click', async (ev) => {
@@ -7235,27 +7438,29 @@ function renderBulkScanTab(container) {
       container.querySelector('#btn-overview-export-whatnot')?.addEventListener('click', () => {
         const csvContent = setBuilderInstance.exportAllSetsToWhatnotCSV();
         if (!csvContent) return;
-        const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-        const url = URL.createObjectURL(blob);
-        const link = document.createElement('a');
-        link.setAttribute('href', url);
-        link.setAttribute('download', `all_sets_whatnot_${Date.now()}.csv`);
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
+        const allSetCards = sets.flatMap((s) => s.cards || []);
+        triggerTrackedCsvDownload({
+          csvContent,
+          fileName: `all_sets_whatnot_${Date.now()}.csv`,
+          displayName: `Alle Sets (${sets.length} Sets · Whatnot)`,
+          sourceType: 'Alle Sets Whatnot CSV',
+          items: allSetCards,
+        });
+        showToast('Alle Sets als Whatnot CSV heruntergeladen & im Verlauf gespeichert.');
       });
 
       container.querySelector('#btn-overview-export-enriched')?.addEventListener('click', () => {
         const csvContent = setBuilderInstance.exportAllSetsToEnrichedCSV();
         if (!csvContent) return;
-        const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-        const url = URL.createObjectURL(blob);
-        const link = document.createElement('a');
-        link.setAttribute('href', url);
-        link.setAttribute('download', `all_sets_overview_${Date.now()}.csv`);
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
+        const allSetCards = sets.flatMap((s) => s.cards || []);
+        triggerTrackedCsvDownload({
+          csvContent,
+          fileName: `all_sets_overview_${Date.now()}.csv`,
+          displayName: `Alle Sets (${sets.length} Sets · Übersicht)`,
+          sourceType: 'Alle Sets Standard CSV',
+          items: allSetCards,
+        });
+        showToast('Alle Sets als Standard CSV heruntergeladen & im Verlauf gespeichert.');
       });
 
       container.querySelector('#btn-overview-clear-all')?.addEventListener('click', () => {
@@ -7367,14 +7572,14 @@ function renderBulkScanTab(container) {
       container.querySelector('#btn-detail-export-csv').addEventListener('click', () => {
         const csvContent = setBuilderInstance.exportSetToWhatnotCSV(set);
         if (!csvContent) return;
-        const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-        const url = URL.createObjectURL(blob);
-        const link = document.createElement('a');
-        link.setAttribute('href', url);
-        link.setAttribute('download', `${set.name.replace(/[^A-Za-z0-9]/g, '_')}_whatnot.csv`);
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
+        triggerTrackedCsvDownload({
+          csvContent,
+          fileName: `${set.name.replace(/[^A-Za-z0-9]/g, '_')}_whatnot.csv`,
+          displayName: `${set.name} (Whatnot CSV)`,
+          sourceType: 'Set Whatnot CSV',
+          items: set.cards || [],
+        });
+        showToast(`"${set.name}" heruntergeladen & im CSV-Verlauf gespeichert.`);
       });
 
       container.querySelector('#btn-detail-stream-overlay').addEventListener('click', async (ev) => {
@@ -7659,6 +7864,9 @@ function resetStreamQueueState() {
   activeStreamRevisionId = null;
   activeStreamCloudCreatedAt = null;
   hasUnsyncedLocalStreamWrite = false;
+  lastUploadedCsvMeta = null;
+  clearCsvHistoryMemory();
+  clearCardRatingsMemory();
   if (streamOverlayInstance) {
     streamOverlayInstance.destroy();
     streamOverlayInstance = null;
@@ -8232,6 +8440,758 @@ function startStreamSyncPolling() {
   }, 5000);
 }
 
+function escapeHtmlText(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function formatGermanDateTime(isoStr) {
+  if (!isoStr) return '—';
+  const d = new Date(isoStr);
+  if (isNaN(d.getTime())) return '—';
+  return d.toLocaleString('de-DE', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function formatGermanDateOnly(yyyyMmDd) {
+  if (!yyyyMmDd || !/^\d{4}-\d{2}-\d{2}$/.test(yyyyMmDd)) return '';
+  const [y, m, d] = yyyyMmDd.split('-');
+  return `${d}.${m}.${y}`;
+}
+
+function getProxiedImageSrc(url) {
+  if (!url || typeof url !== 'string') return null;
+  if (url.includes('cardmarket.com')) {
+    const origin = window.location?.protocol?.startsWith('http') ? window.location.origin : '';
+    return `${origin}/api/image-proxy?url=${encodeURIComponent(url)}`;
+  }
+  if (url.includes('api-supabase.rohdedigital.de')) {
+    const origin = window.location?.protocol?.startsWith('http') ? window.location.origin : '';
+    return `${origin}/supabase-proxy${url.replace('https://api-supabase.rohdedigital.de', '')}`;
+  }
+  return url;
+}
+
+function buildRatingCardmarketUrl(entry) {
+  if (
+    entry?.cardmarketUrl &&
+    !String(entry.cardmarketUrl).includes('/Manual/')
+  ) {
+    if (String(entry.cardmarketUrl).startsWith('http')) return entry.cardmarketUrl;
+    const p = String(entry.cardmarketUrl).startsWith('/')
+      ? entry.cardmarketUrl
+      : `/${entry.cardmarketUrl}`;
+    return `https://www.cardmarket.com${p}`;
+  }
+  const tcg = String(entry?.tcg || 'Pokemon').toLowerCase();
+  const gameSlug =
+    tcg.includes('one') ? 'OnePiece'
+    : tcg.includes('yugi') ? 'YuGiOh'
+    : tcg.includes('lorcana') ? 'Lorcana'
+    : tcg.includes('dragon') ? 'DragonBall'
+    : tcg.includes('magic') || tcg === 'mtg' ? 'Magic'
+    : 'Pokemon';
+  const query =
+    (entry?.setCode && entry?.cardNumber
+      ? `${entry.setCode}${entry.cardNumber}`
+      : entry?.cardCode || entry?.nameEn || entry?.nameDe || 'Karte');
+  const url = new URL(`https://www.cardmarket.com/de/${gameSlug}/Products/Search`);
+  url.searchParams.set('searchString', query);
+  return url.toString();
+}
+
+// RENDER: CSV-Verlauf Tab (Downloads & Uploads mit Umbenennen & benutzerdefiniertem Datum)
+function renderCsvHistoryTab(container) {
+  container.innerHTML = '';
+
+  const allEntries = getCsvHistoryEntries();
+  const downloadCount = allEntries.filter((e) => e.actionType === 'download').length;
+  const uploadCount = allEntries.filter((e) => e.actionType === 'upload').length;
+  const totalCardsTracked = allEntries.reduce((sum, e) => sum + (Number(e.cardCount) || 0), 0);
+
+  const q = (csvHistorySearch || '').toLowerCase().trim();
+  const filteredEntries = allEntries.filter((entry) => {
+    if (csvHistoryFilter !== 'all' && entry.actionType !== csvHistoryFilter) return false;
+    if (!q) return true;
+    const hay = [
+      entry.displayName,
+      entry.fileName,
+      entry.sourceType,
+      entry.customDate,
+      formatGermanDateOnly(entry.customDate),
+      ...(entry.previewCards || []),
+    ]
+      .join(' ')
+      .toLowerCase();
+    return hay.includes(q);
+  });
+
+  const wrapper = document.createElement('div');
+  wrapper.className = 'dashboard-content csv-history-view';
+  wrapper.innerHTML = `
+    <div class="glass-panel bulk-scan-container">
+      <div class="history-header-row">
+        <div>
+          <h2 class="history-section-title">
+            <svg style="width: 22px; height: 22px; color: #a1a1aa;" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+            </svg>
+            CSV-Verlauf
+          </h2>
+          <p class="history-section-subtitle">
+            Alle heruntergeladenen und hochgeladenen CSVs auf einen Blick – mit Upload-Datum, Umbenennen und frei zuweisbarem Eintrags-Datum.
+          </p>
+        </div>
+        <div class="history-header-actions">
+          <button type="button" class="shadcn-btn shadcn-btn-secondary" id="btn-csv-history-sync">
+            <svg style="width: 14px; height: 14px;" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+            </svg>
+            Cloud-Sync
+          </button>
+          <button type="button" class="shadcn-btn shadcn-btn-primary" id="btn-csv-history-goto-bulk">
+            <svg style="width: 14px; height: 14px;" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
+            </svg>
+            Neue CSV importieren
+          </button>
+        </div>
+      </div>
+
+      <div class="bulk-pipeline-summary" style="grid-template-columns: repeat(4, minmax(0, 1fr));">
+        <div class="bulk-kpi-card">
+          <span class="bulk-kpi-eyebrow">Einträge gesamt</span>
+          <span class="bulk-kpi-value">${allEntries.length}</span>
+          <span class="bulk-kpi-sub">im Verlauf gespeichert</span>
+        </div>
+        <div class="bulk-kpi-card is-primary">
+          <span class="bulk-kpi-eyebrow">Heruntergeladen</span>
+          <span class="bulk-kpi-value is-success">${downloadCount}</span>
+          <span class="bulk-kpi-sub">Whatnot / Standard Exports</span>
+        </div>
+        <div class="bulk-kpi-card">
+          <span class="bulk-kpi-eyebrow">Hochgeladen</span>
+          <span class="bulk-kpi-value">${uploadCount}</span>
+          <span class="bulk-kpi-sub">Bulk Scan Uploads</span>
+        </div>
+        <div class="bulk-kpi-card">
+          <span class="bulk-kpi-eyebrow">Karten gesamt</span>
+          <span class="bulk-kpi-value">${totalCardsTracked}</span>
+          <span class="bulk-kpi-sub">über alle CSVs</span>
+        </div>
+      </div>
+
+      <div class="history-toolbar">
+        <div class="bulk-filter-group" role="group" aria-label="CSV-Verlauf filtern">
+          <button type="button" class="bulk-filter-pill ${csvHistoryFilter === 'all' ? 'active' : ''}" data-csv-filter="all" aria-pressed="${csvHistoryFilter === 'all'}">
+            <span>Alle</span>
+            <span class="bulk-filter-count">${allEntries.length}</span>
+          </button>
+          <button type="button" class="bulk-filter-pill ${csvHistoryFilter === 'download' ? 'active' : ''}" data-csv-filter="download" aria-pressed="${csvHistoryFilter === 'download'}">
+            <span>Heruntergeladen</span>
+            <span class="bulk-filter-count">${downloadCount}</span>
+          </button>
+          <button type="button" class="bulk-filter-pill ${csvHistoryFilter === 'upload' ? 'active' : ''}" data-csv-filter="upload" aria-pressed="${csvHistoryFilter === 'upload'}">
+            <span>Hochgeladen</span>
+            <span class="bulk-filter-count">${uploadCount}</span>
+          </button>
+        </div>
+
+        <div class="history-search-box">
+          <input
+            type="search"
+            id="csv-history-search-input"
+            class="history-search-input"
+            placeholder="Nach Name, Datei, Datum oder Karte suchen..."
+            value="${escapeHtmlText(csvHistorySearch)}"
+            aria-label="CSV-Verlauf durchsuchen"
+          />
+        </div>
+      </div>
+
+      <div id="csv-history-list" class="csv-history-list">
+        ${
+          filteredEntries.length === 0
+            ? `
+              <div class="history-empty-state">
+                <svg style="width: 44px; height: 44px; color: #71717a; margin: 0 auto 12px; display: block;" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                </svg>
+                <h3>${allEntries.length === 0 ? 'Noch keine CSVs im Verlauf' : 'Keine passenden CSV-Einträge gefunden'}</h3>
+                <p>${
+                  allEntries.length === 0
+                    ? 'Sobald du im Tab „Bulk Scan / CSV“ eine CSV hochlädst oder herunterlädst, wird sie hier automatisch mit Datum gespeichert.'
+                    : 'Passe den Suchbegriff oder Filter an, um deine Einträge anzuzeigen.'
+                }</p>
+              </div>
+            `
+            : filteredEntries
+                .map((entry) => {
+                  const isEditing = editingCsvHistoryId === entry.id;
+                  const isDownload = entry.actionType === 'download';
+                  const uploadedStr = formatGermanDateTime(entry.uploadedAt);
+                  const downloadedStr = formatGermanDateTime(entry.downloadedAt);
+                  const customDateFormatted = formatGermanDateOnly(entry.customDate);
+
+                  return `
+                    <article class="csv-history-card ${isDownload ? 'is-download' : 'is-upload'}" data-entry-id="${escapeHtmlText(entry.id)}">
+                      <div class="csv-history-card-main">
+                        <div class="csv-history-top-row">
+                          <div class="csv-history-title-wrap">
+                            ${
+                              isEditing
+                                ? `
+                                  <div class="csv-rename-inline">
+                                    <input
+                                      type="text"
+                                      class="csv-rename-input"
+                                      data-rename-input="${escapeHtmlText(entry.id)}"
+                                      value="${escapeHtmlText(entry.displayName)}"
+                                      aria-label="Eintrag umbenennen"
+                                    />
+                                    <button type="button" class="shadcn-btn shadcn-btn-primary csv-mini-btn" data-action="save-rename" data-id="${escapeHtmlText(entry.id)}">Speichern</button>
+                                    <button type="button" class="shadcn-btn shadcn-btn-secondary csv-mini-btn" data-action="cancel-rename" data-id="${escapeHtmlText(entry.id)}">Abbrechen</button>
+                                  </div>
+                                `
+                                : `
+                                  <div class="csv-title-line">
+                                    <h3 class="csv-entry-title">${escapeHtmlText(entry.displayName)}</h3>
+                                    <span class="csv-type-pill ${isDownload ? 'is-download' : 'is-upload'}">
+                                      ${isDownload ? 'Heruntergeladen' : 'Hochgeladen'}
+                                    </span>
+                                    <span class="csv-source-pill">${escapeHtmlText(entry.sourceType)}</span>
+                                    <span class="csv-count-pill">${entry.cardCount} Karten</span>
+                                  </div>
+                                  <div class="csv-filename-sub" title="Original-Dateiname bleibt unverändert">
+                                    Datei: <code>${escapeHtmlText(entry.fileName)}</code>
+                                  </div>
+                                `
+                            }
+                          </div>
+
+                          <div class="csv-history-actions">
+                            ${
+                              entry.hasContent
+                                ? `
+                                  <button type="button" class="shadcn-btn shadcn-btn-secondary csv-mini-btn" data-action="download" data-id="${escapeHtmlText(entry.id)}" title="CSV erneut herunterladen">
+                                    <svg style="width: 14px; height: 14px;" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                                      <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+                                    </svg>
+                                    CSV
+                                  </button>
+                                  <button type="button" class="shadcn-btn shadcn-btn-secondary csv-mini-btn" data-action="load-bulk" data-id="${escapeHtmlText(entry.id)}" title="CSV im Bulk Scan öffnen">
+                                    In Bulk Scan
+                                  </button>
+                                `
+                                : ''
+                            }
+                            ${
+                              !isEditing
+                                ? `
+                                  <button type="button" class="shadcn-btn shadcn-btn-secondary csv-mini-btn" data-action="start-rename" data-id="${escapeHtmlText(entry.id)}" title="Eintrag umbenennen">
+                                    Umbenennen
+                                  </button>
+                                `
+                                : ''
+                            }
+                            <button type="button" class="shadcn-btn shadcn-btn-secondary csv-mini-btn csv-btn-danger" data-action="delete" data-id="${escapeHtmlText(entry.id)}" title="Eintrag entfernen" aria-label="Eintrag löschen">
+                              ✕
+                            </button>
+                          </div>
+                        </div>
+
+                        <div class="csv-meta-grid">
+                          <div class="csv-meta-item">
+                            <span class="csv-meta-label">Hochgeladen am</span>
+                            <span class="csv-meta-value">${escapeHtmlText(uploadedStr)}</span>
+                          </div>
+                          ${
+                            entry.downloadedAt
+                              ? `
+                                <div class="csv-meta-item">
+                                  <span class="csv-meta-label">Heruntergeladen am</span>
+                                  <span class="csv-meta-value">${escapeHtmlText(downloadedStr)}</span>
+                                </div>
+                              `
+                              : ''
+                          }
+                          <div class="csv-meta-item is-date-assign">
+                            <label class="csv-meta-label" for="csv-date-${escapeHtmlText(entry.id)}">
+                              Zugewiesenes Datum (Eintrag)
+                            </label>
+                            <div class="csv-date-control-row">
+                              <input
+                                type="date"
+                                id="csv-date-${escapeHtmlText(entry.id)}"
+                                class="csv-date-input"
+                                data-date-id="${escapeHtmlText(entry.id)}"
+                                value="${escapeHtmlText(entry.customDate || '')}"
+                              />
+                              ${
+                                customDateFormatted
+                                  ? `
+                                    <span class="csv-assigned-date-badge">${escapeHtmlText(customDateFormatted)}</span>
+                                    <button type="button" class="csv-date-clear-btn" data-action="clear-date" data-id="${escapeHtmlText(entry.id)}" title="Datum entfernen" aria-label="Zugewiesenes Datum entfernen">✕</button>
+                                  `
+                                  : `<span class="csv-date-hint">Optional zuweisen</span>`
+                              }
+                            </div>
+                          </div>
+                        </div>
+
+                        ${
+                          entry.previewCards && entry.previewCards.length > 0
+                            ? `
+                              <div class="csv-preview-chips">
+                                ${entry.previewCards
+                                  .slice(0, 5)
+                                  .map((c) => `<span class="csv-preview-chip">${escapeHtmlText(c)}</span>`)
+                                  .join('')}
+                                ${
+                                  entry.cardCount > entry.previewCards.length
+                                    ? `<span class="csv-preview-chip is-more">+${entry.cardCount - entry.previewCards.length} weitere</span>`
+                                    : ''
+                                }
+                              </div>
+                            `
+                            : ''
+                        }
+                      </div>
+                    </article>
+                  `;
+                })
+                .join('')
+        }
+      </div>
+    </div>
+  `;
+
+  container.appendChild(wrapper);
+
+  // Sync button
+  wrapper.querySelector('#btn-csv-history-sync')?.addEventListener('click', async (ev) => {
+    const btn = ev.currentTarget;
+    btn.disabled = true;
+    try {
+      await pullCsvHistoryFromCloud(currentUser?.id);
+      updateDashboardTabCounts();
+      renderCsvHistoryTab(container);
+      showToast('CSV-Verlauf aus der Cloud synchronisiert.');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  wrapper.querySelector('#btn-csv-history-goto-bulk')?.addEventListener('click', () => {
+    navigate('/bulk-scan');
+  });
+
+  // Filter buttons
+  wrapper.querySelectorAll('[data-csv-filter]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      csvHistoryFilter = btn.getAttribute('data-csv-filter') || 'all';
+      renderCsvHistoryTab(container);
+    });
+  });
+
+  // Search input
+  const searchInp = wrapper.querySelector('#csv-history-search-input');
+  if (searchInp) {
+    searchInp.addEventListener('input', (e) => {
+      csvHistorySearch = e.target.value;
+      const cursorPos = e.target.selectionStart;
+      renderCsvHistoryTab(container);
+      const nextInp = container.querySelector('#csv-history-search-input');
+      if (nextInp) {
+        nextInp.focus();
+        if (typeof cursorPos === 'number') {
+          nextInp.setSelectionRange(cursorPos, cursorPos);
+        }
+      }
+    });
+  }
+
+  // Focus active rename input
+  if (editingCsvHistoryId) {
+    const activeRenameInput = wrapper.querySelector(`[data-rename-input="${CSS.escape(editingCsvHistoryId)}"]`);
+    if (activeRenameInput) {
+      activeRenameInput.focus();
+      activeRenameInput.select();
+      activeRenameInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          updateCsvHistoryEntry(currentUser?.id, editingCsvHistoryId, {
+            displayName: activeRenameInput.value,
+          });
+          editingCsvHistoryId = null;
+          renderCsvHistoryTab(container);
+          showToast('CSV-Eintrag umbenannt.');
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          editingCsvHistoryId = null;
+          renderCsvHistoryTab(container);
+        }
+      });
+    }
+  }
+
+  // Date assignment inputs (persists immediately on change)
+  wrapper.querySelectorAll('.csv-date-input').forEach((inp) => {
+    inp.addEventListener('change', (e) => {
+      const id = inp.getAttribute('data-date-id');
+      const val = e.target.value || '';
+      updateCsvHistoryEntry(currentUser?.id, id, { customDate: val });
+      renderCsvHistoryTab(container);
+      showToast(val ? `Datum ${formatGermanDateOnly(val)} zugewiesen.` : 'Zugewiesenes Datum entfernt.');
+    });
+  });
+
+  // Delegated card actions
+  const listEl = wrapper.querySelector('#csv-history-list');
+  if (listEl) {
+    listEl.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-action]');
+      if (!btn) return;
+      const action = btn.getAttribute('data-action');
+      const id = btn.getAttribute('data-id');
+      const entry = getCsvHistoryEntries().find((item) => item.id === id);
+      if (!entry) return;
+
+      if (action === 'download') {
+        if (downloadCsvHistoryEntry(entry)) {
+          showToast(`"${entry.displayName}" wird heruntergeladen...`);
+        } else {
+          showToast('CSV-Inhalt für diesen Eintrag nicht mehr lokal gespeichert.', 'error');
+        }
+      } else if (action === 'load-bulk') {
+        if (!entry.csvContent) {
+          showToast('CSV-Inhalt nicht verfügbar.', 'error');
+          return;
+        }
+        pendingBulkCsvImport = {
+          csvText: entry.csvContent,
+          fileName: entry.fileName,
+          uploadedAt: entry.uploadedAt || entry.createdAt,
+        };
+        navigate('/bulk-scan');
+      } else if (action === 'start-rename') {
+        editingCsvHistoryId = id;
+        renderCsvHistoryTab(container);
+      } else if (action === 'cancel-rename') {
+        editingCsvHistoryId = null;
+        renderCsvHistoryTab(container);
+      } else if (action === 'save-rename') {
+        const inp = wrapper.querySelector(`[data-rename-input="${CSS.escape(id)}"]`);
+        if (inp) {
+          updateCsvHistoryEntry(currentUser?.id, id, { displayName: inp.value });
+          editingCsvHistoryId = null;
+          renderCsvHistoryTab(container);
+          showToast('CSV-Eintrag umbenannt.');
+        }
+      } else if (action === 'clear-date') {
+        updateCsvHistoryEntry(currentUser?.id, id, { customDate: '' });
+        renderCsvHistoryTab(container);
+        showToast('Zugewiesenes Datum entfernt.');
+      } else if (action === 'delete') {
+        if (confirm(`Eintrag "${entry.displayName}" aus dem CSV-Verlauf entfernen?`)) {
+          deleteCsvHistoryEntry(currentUser?.id, id);
+          if (editingCsvHistoryId === id) editingCsvHistoryId = null;
+          updateDashboardTabCounts();
+          renderCsvHistoryTab(container);
+          showToast('Eintrag aus dem CSV-Verlauf gelöscht.');
+        }
+      }
+    });
+  }
+}
+
+// RENDER: Bewertungen Tab (Upvotes / Favoriten & Downvotes – synchronisiert mit Kenzo Tool)
+function renderRatingsTab(container) {
+  container.innerHTML = '';
+
+  const upvotes = getRatingsByVote('up');
+  const downvotes = getRatingsByVote('down');
+  const activeList = activeRatingsSubTab === 'down' ? downvotes : upvotes;
+
+  const q = (ratingsSearchQuery || '').toLowerCase().trim();
+  const filtered = activeList.filter((item) => {
+    if (!q) return true;
+    const hay = [
+      item.nameDe,
+      item.nameEn,
+      item.rawName,
+      item.setName,
+      item.setCode,
+      item.cardNumber,
+      item.cardCode,
+      item.tcg,
+    ]
+      .join(' ')
+      .toLowerCase();
+    return hay.includes(q);
+  });
+
+  const wrapper = document.createElement('div');
+  wrapper.className = 'dashboard-content ratings-view';
+  wrapper.innerHTML = `
+    <div class="glass-panel bulk-scan-container">
+      <div class="history-header-row">
+        <div>
+          <h2 class="history-section-title">
+            <svg style="width: 22px; height: 22px; color: #4ade80;" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M14 9V5a3 3 0 00-3-3l-4 9v11h11.28a2 2 0 002-1.7l1.38-9a2 2 0 00-2-2.3H14zM7 22H4a2 2 0 01-2-2v-7a2 2 0 012-2h3" />
+            </svg>
+            Karten-Bewertungen (Upvotes &amp; Downvotes)
+          </h2>
+          <p class="history-section-subtitle">
+            Alle im Stream Overlay bewerteten Karten ohne Duplikate – automatisch mit deinem <strong>Kenzo Tool</strong> über Supabase synchronisiert.
+          </p>
+        </div>
+        <div class="history-header-actions">
+          <span class="ratings-kenzo-sync-pill" title="Änderungen werden live an Supabase & das Kenzo Tool gesendet">
+            <span class="ratings-sync-dot" aria-hidden="true"></span>
+            Kenzo Sync aktiv
+          </span>
+          <button type="button" class="shadcn-btn shadcn-btn-secondary" id="btn-ratings-sync">
+            <svg style="width: 14px; height: 14px;" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+            </svg>
+            Aktualisieren
+          </button>
+        </div>
+      </div>
+
+      <div class="ratings-toolbar">
+        <div class="ratings-subtabs" role="tablist" aria-label="Bewertungslisten">
+          <button
+            type="button"
+            role="tab"
+            id="tab-ratings-up"
+            class="ratings-subtab is-up"
+            aria-selected="${activeRatingsSubTab === 'up' ? 'true' : 'false'}"
+            data-ratings-tab="up"
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M7 10v12" />
+              <path d="M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z" />
+            </svg>
+            <span>Upvotes / Favoriten</span>
+            <span class="ratings-subtab-count">${upvotes.length}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            id="tab-ratings-down"
+            class="ratings-subtab is-down"
+            aria-selected="${activeRatingsSubTab === 'down' ? 'true' : 'false'}"
+            data-ratings-tab="down"
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M17 14V2" />
+              <path d="M9 18.12 10 14H4.17a2 2 0 0 1-1.92-2.56l2.33-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.76a2 2 0 0 0-1.79 1.11L12 22a3.13 3.13 0 0 1-3-3.88Z" />
+            </svg>
+            <span>Downvotes</span>
+            <span class="ratings-subtab-count">${downvotes.length}</span>
+          </button>
+        </div>
+
+        <div class="history-search-box">
+          <input
+            type="search"
+            id="ratings-search-input"
+            class="history-search-input"
+            placeholder="Karte, Set oder Nummer suchen (z. B. Pikachu S12a)..."
+            value="${escapeHtmlText(ratingsSearchQuery)}"
+            aria-label="Bewertete Karten durchsuchen"
+          />
+        </div>
+      </div>
+
+      <div
+        role="tabpanel"
+        aria-labelledby="${activeRatingsSubTab === 'down' ? 'tab-ratings-down' : 'tab-ratings-up'}"
+        id="ratings-grid-panel"
+      >
+        ${
+          filtered.length === 0
+            ? `
+              <div class="history-empty-state">
+                <svg style="width: 44px; height: 44px; color: ${activeRatingsSubTab === 'down' ? '#f87171' : '#4ade80'}; opacity: 0.7; margin: 0 auto 12px; display: block;" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" viewBox="0 0 24 24">
+                  ${
+                    activeRatingsSubTab === 'down'
+                      ? `<path stroke-linecap="round" stroke-linejoin="round" d="M17 14V2M9 18.12 10 14H4.17a2 2 0 0 1-1.92-2.56l2.33-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.76a2 2 0 0 0-1.79 1.11L12 22a3.13 3.13 0 0 1-3-3.88Z" />`
+                      : `<path stroke-linecap="round" stroke-linejoin="round" d="M7 10v12M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z" />`
+                  }
+                </svg>
+                <h3>${
+                  activeList.length === 0
+                    ? activeRatingsSubTab === 'down'
+                      ? 'Noch keine Downvotes vorhanden'
+                      : 'Noch keine Upvotes / Favoriten vorhanden'
+                    : 'Keine passenden Karten gefunden'
+                }</h3>
+                <p>${
+                  activeList.length === 0
+                    ? 'Tippe im Stream Overlay auf den grünen Daumen hoch oder roten Daumen runter — jede Karte wird hier eindeutig gespeichert und mit dem Kenzo Tool abgeglichen.'
+                    : 'Versuche einen anderen Suchbegriff.'
+                }</p>
+              </div>
+            `
+            : `
+              <div class="ratings-cards-grid" id="ratings-cards-grid">
+                ${filtered
+                  .map((entry) => {
+                    const imgSrc = getProxiedImageSrc(entry.imageUrl);
+                    const cmUrl = buildRatingCardmarketUrl(entry);
+                    const isUp = entry.vote === 'up';
+                    const codeBadge =
+                      entry.cardCode ||
+                      [entry.setCode, entry.cardNumber].filter(Boolean).join(' ');
+                    const showEnSub =
+                      entry.nameEn &&
+                      entry.nameEn.toLowerCase() !== (entry.nameDe || '').toLowerCase();
+
+                    return `
+                      <article class="rating-card-item ${isUp ? 'is-up' : 'is-down'}" data-rating-id="${escapeHtmlText(entry.id)}">
+                        <div class="rating-card-thumb-wrap">
+                          ${
+                            imgSrc
+                              ? `<img src="${escapeHtmlText(imgSrc)}" alt="${escapeHtmlText(entry.nameDe)}" class="rating-card-thumb" loading="lazy" onerror="this.onerror=null; this.src='/logo.png';" />`
+                              : `<div class="rating-card-thumb-fallback">Kein Bild</div>`
+                          }
+                          <span class="rating-card-vote-pill ${isUp ? 'is-up' : 'is-down'}">
+                            ${isUp ? 'Upvote' : 'Downvote'}
+                          </span>
+                        </div>
+                        <div class="rating-card-body">
+                          <div class="rating-card-title">${escapeHtmlText(entry.nameDe || entry.rawName || 'Karte')}</div>
+                          ${showEnSub ? `<div class="rating-card-sub">${escapeHtmlText(entry.nameEn)}</div>` : ''}
+                          <div class="rating-card-meta-row">
+                            ${codeBadge ? `<span class="rating-code-badge">${escapeHtmlText(codeBadge)}</span>` : ''}
+                            ${entry.setName ? `<span class="rating-set-name" title="${escapeHtmlText(entry.setName)}">${escapeHtmlText(entry.setName)}</span>` : ''}
+                          </div>
+                          <div class="rating-card-date">
+                            Bewertet: ${escapeHtmlText(formatGermanDateTime(entry.updatedAt || entry.ratedAt))}
+                          </div>
+                          <div class="rating-card-actions">
+                            <button
+                              type="button"
+                              class="rating-action-btn ${isUp ? 'to-down' : 'to-up'}"
+                              data-rating-action="switch"
+                              data-rating-id="${escapeHtmlText(entry.id)}"
+                              title="${isUp ? 'Zu Downvotes verschieben' : 'Zu Upvotes verschieben'}"
+                            >
+                              ${isUp ? 'Zu Downvotes' : 'Zu Upvotes'}
+                            </button>
+                            <a
+                              href="${escapeHtmlText(cmUrl)}"
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              class="rating-action-btn is-link"
+                              title="Auf Cardmarket öffnen"
+                            >
+                              CM ↗
+                            </a>
+                            <button
+                              type="button"
+                              class="rating-action-btn is-remove"
+                              data-rating-action="remove"
+                              data-rating-id="${escapeHtmlText(entry.id)}"
+                              title="Bewertung entfernen"
+                              aria-label="Bewertung für ${escapeHtmlText(entry.nameDe)} entfernen"
+                            >
+                              ✕
+                            </button>
+                          </div>
+                        </div>
+                      </article>
+                    `;
+                  })
+                  .join('')}
+              </div>
+            `
+        }
+      </div>
+    </div>
+  `;
+
+  container.appendChild(wrapper);
+
+  wrapper.querySelectorAll('[data-ratings-tab]').forEach((tabBtn) => {
+    tabBtn.addEventListener('click', () => {
+      activeRatingsSubTab = tabBtn.getAttribute('data-ratings-tab') === 'down' ? 'down' : 'up';
+      renderRatingsTab(container);
+    });
+  });
+
+  wrapper.querySelector('#btn-ratings-sync')?.addEventListener('click', async (ev) => {
+    const btn = ev.currentTarget;
+    btn.disabled = true;
+    try {
+      await pullCardRatingsFromCloud(currentUser?.id);
+      updateDashboardTabCounts();
+      renderRatingsTab(container);
+      showToast('Bewertungen aus der Cloud aktualisiert.');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  const searchInp = wrapper.querySelector('#ratings-search-input');
+  if (searchInp) {
+    searchInp.addEventListener('input', (e) => {
+      ratingsSearchQuery = e.target.value;
+      const cursorPos = e.target.selectionStart;
+      renderRatingsTab(container);
+      const nextInp = container.querySelector('#ratings-search-input');
+      if (nextInp) {
+        nextInp.focus();
+        if (typeof cursorPos === 'number') {
+          nextInp.setSelectionRange(cursorPos, cursorPos);
+        }
+      }
+    });
+  }
+
+  const gridEl = wrapper.querySelector('#ratings-cards-grid');
+  if (gridEl) {
+    gridEl.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-rating-action]');
+      if (!btn) return;
+      const action = btn.getAttribute('data-rating-action');
+      const id = btn.getAttribute('data-rating-id');
+      const entry = getAllCardRatings().find((r) => r.id === id);
+      if (!entry) return;
+
+      if (action === 'switch') {
+        const nextVote = entry.vote === 'up' ? 'down' : 'up';
+        setCardVote(currentUser?.id, entry, nextVote, { toggleSame: false });
+        updateDashboardTabCounts();
+        renderRatingsTab(container);
+        showToast(
+          nextVote === 'up'
+            ? `"${entry.nameDe}" zu Upvotes verschoben & an Kenzo synchronisiert.`
+            : `"${entry.nameDe}" zu Downvotes verschoben & an Kenzo synchronisiert.`
+        );
+      } else if (action === 'remove') {
+        removeCardRatingById(currentUser?.id, id);
+        updateDashboardTabCounts();
+        renderRatingsTab(container);
+        showToast(`Bewertung für "${entry.nameDe}" entfernt.`);
+      }
+    });
+  }
+}
+
 // Stream Overlay Tab Renderer with Authoritative Cloud Sync + Realtime
 async function renderStreamOverlayTab(container) {
   stopStreamSyncPolling();
@@ -8246,12 +9206,40 @@ async function renderStreamOverlayTab(container) {
   wrapper.id = 'stream-overlay-view-wrapper';
   container.appendChild(wrapper);
 
+  if (currentUser?.id) {
+    loadLocalCardRatings(currentUser.id);
+    pullCardRatingsFromCloud(currentUser.id).then(() => {
+      updateDashboardTabCounts();
+      streamOverlayInstance?.render();
+    }).catch(() => {});
+  }
+
   streamOverlayInstance = new StreamOverlay(wrapper, {
     onChange: (queue, index) => {
       syncStreamQueueToSupabase(queue, index);
     },
     onSyncRequest: async () => {
-      await pullLatestStreamQueueFromCloud({ metaOnly: false, force: true });
+      await Promise.all([
+        pullLatestStreamQueueFromCloud({ metaOnly: false, force: true }),
+        currentUser?.id ? pullCardRatingsFromCloud(currentUser.id) : Promise.resolve(),
+      ]);
+      updateDashboardTabCounts();
+      streamOverlayInstance?.render();
+    },
+    getCardVote: (card) => getCardVote(card),
+    onRateCard: (card, vote) => {
+      const res = setCardVote(currentUser?.id, card, vote, { toggleSame: true });
+      updateDashboardTabCounts();
+      const cardLabel =
+        res.entry?.nameDe || card?.nameDe || card?.detectedName || card?.rawName || 'Karte';
+      if (res.action === 'removed') {
+        showToast(`Bewertung für "${cardLabel}" entfernt.`);
+      } else if (res.vote === 'up') {
+        showToast(`👍 "${cardLabel}" zu Upvotes hinzugefügt (Kenzo Sync aktiv).`);
+      } else if (res.vote === 'down') {
+        showToast(`👎 "${cardLabel}" zu Downvotes hinzugefügt (Kenzo Sync aktiv).`);
+      }
+      return res.vote;
     },
     onOpenExternalCm: (card) => {
       if (!card) return;

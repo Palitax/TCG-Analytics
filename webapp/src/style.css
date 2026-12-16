@@ -413,8 +413,11 @@ button.btn {
 }
 
 .cm-landing-buttons {
-  display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  display: flex;
+  align-items: center;
+  overflow-x: auto;
+  scrollbar-width: none;
+  scroll-snap-type: inline proximity;
   background: var(--bg-card);
   border: 1px solid var(--border);
   border-radius: 10px;
@@ -422,8 +425,15 @@ button.btn {
   gap: 4px;
 }
 
+.cm-landing-buttons::-webkit-scrollbar {
+  display: none;
+}
+
 .cm-landing-btn {
-  padding: 6px 4px;
+  flex: 1 0 auto;
+  scroll-snap-align: start;
+  padding: 7px 10px;
+  min-height: 36px;
   text-align: center;
   font-weight: 500;
   font-size: 0.75rem;
