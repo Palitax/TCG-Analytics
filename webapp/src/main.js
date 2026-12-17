@@ -1724,7 +1724,7 @@ async function init() {
       pullCsvHistoryFromCloud(currentUser.id).then(() => {
         updateDashboardTabCounts();
         const tabContentWrapper = document.getElementById('dashboard-tab-content');
-        if (tabContentWrapper && currentView === 'dashboard' && activeDashboardTab === 'csv-history') {
+        if (tabContentWrapper && currentView === 'dashboard' && activeDashboardTab === 'csv-history' && !isCsvHistoryInputFocused(tabContentWrapper)) {
           renderCsvHistoryTab(tabContentWrapper);
         }
       }).catch(() => {});
@@ -2299,7 +2299,9 @@ async function navigate(path, pushState = true) {
           } else if (activeDashboardTab === 'bulk-scan') {
             renderBulkScanTab(tabContentWrapper);
           } else if (activeDashboardTab === 'csv-history') {
-            renderCsvHistoryTab(tabContentWrapper);
+            if (!isCsvHistoryInputFocused(tabContentWrapper)) {
+              renderCsvHistoryTab(tabContentWrapper);
+            }
           } else if (activeDashboardTab === 'ratings') {
             renderRatingsTab(tabContentWrapper);
           } else if (activeDashboardTab === 'stream-overlay') {
@@ -8529,6 +8531,16 @@ function buildRatingCardmarketUrl(entry) {
   return url.toString();
 }
 
+function isCsvHistoryInputFocused(container) {
+  if (!container) return false;
+  const active = document.activeElement;
+  return Boolean(
+    active &&
+      container.contains(active) &&
+      active.matches('.csv-date-input, [data-rename-input], #csv-history-search-input')
+  );
+}
+
 // RENDER: CSV-Verlauf Tab (Downloads & Uploads mit Umbenennen & benutzerdefiniertem Datum)
 function renderCsvHistoryTab(container) {
   container.innerHTML = '';
@@ -8754,6 +8766,8 @@ function renderCsvHistoryTab(container) {
                                 id="csv-date-${escapeHtmlText(entry.id)}"
                                 class="csv-date-input"
                                 data-date-id="${escapeHtmlText(entry.id)}"
+                                min="2000-01-01"
+                                max="2099-12-31"
                                 value="${escapeHtmlText(entry.customDate || '')}"
                               />
                               ${
@@ -8864,14 +8878,68 @@ function renderCsvHistoryTab(container) {
     }
   }
 
-  // Date assignment inputs (persists immediately on change)
+  const isValidAssignedDate = (v) =>
+    v === '' || /^(20\d{2})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(v);
+
+  const syncDateRowUi = (inp, id, val) => {
+    const row = inp.closest('.csv-date-control-row');
+    if (!row) return;
+    row.querySelectorAll('.csv-assigned-date-badge, .csv-date-clear-btn, .csv-date-hint').forEach((el) => el.remove());
+
+    const formatted = formatGermanDateOnly(val);
+    if (formatted) {
+      const badge = document.createElement('span');
+      badge.className = 'csv-assigned-date-badge';
+      badge.textContent = formatted;
+
+      const clearBtn = document.createElement('button');
+      clearBtn.type = 'button';
+      clearBtn.className = 'csv-date-clear-btn';
+      clearBtn.setAttribute('data-action', 'clear-date');
+      clearBtn.setAttribute('data-id', id);
+      clearBtn.title = 'Datum entfernen';
+      clearBtn.setAttribute('aria-label', 'Zugewiesenes Datum entfernen');
+      clearBtn.textContent = '✕';
+
+      row.appendChild(badge);
+      row.appendChild(clearBtn);
+    } else {
+      const hint = document.createElement('span');
+      hint.className = 'csv-date-hint';
+      hint.textContent = 'Optional zuweisen';
+      row.appendChild(hint);
+    }
+  };
+
+  // Date assignment inputs (updates in-place so typing a 4-digit year never drops focus)
   wrapper.querySelectorAll('.csv-date-input').forEach((inp) => {
-    inp.addEventListener('change', (e) => {
-      const id = inp.getAttribute('data-date-id');
-      const val = e.target.value || '';
+    const id = inp.getAttribute('data-date-id');
+    let lastSavedVal = inp.value || '';
+
+    const commitDate = (rawVal, { forceToast = false } = {}) => {
+      const val = rawVal || '';
+      if (!isValidAssignedDate(val)) return;
+      if (val === lastSavedVal && !forceToast) return;
+
+      lastSavedVal = val;
       updateCsvHistoryEntry(currentUser?.id, id, { customDate: val });
-      renderCsvHistoryTab(container);
+      syncDateRowUi(inp, id, val);
       showToast(val ? `Datum ${formatGermanDateOnly(val)} zugewiesen.` : 'Zugewiesenes Datum entfernt.');
+    };
+
+    inp.addEventListener('change', (e) => {
+      commitDate(e.target.value || '');
+    });
+
+    inp.addEventListener('blur', (e) => {
+      commitDate(e.target.value || '');
+    });
+
+    inp.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        commitDate(inp.value || '');
+        inp.blur();
+      }
     });
   });
 
