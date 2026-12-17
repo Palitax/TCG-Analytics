@@ -7,6 +7,7 @@ import { StreamOverlay } from './stream-overlay.js';
 import { extractCardCode, parseCardCodeComponents } from './csv-parser.js';
 import { formatCardMeta, translateCardName, translateSetName, classifyProductFromId } from './tcg-translations.js';
 import { fetchTCGPlayerPrice, getTCGPlayerSearchUrl } from './tcgplayer-service.js';
+import { batchEnrichItemsWithTcgGo } from './tcggo-service.js';
 import { saveManualPrice, removeManualPrice, fetchRemoteManualPricesIndex } from './manual-prices.js';
 import {
   searchCardmarketGuide,
@@ -5209,6 +5210,12 @@ function renderBulkScanTab(container) {
               </svg>
               Pipeline Builder
             </button>
+            <button class="shadcn-btn shadcn-btn-secondary" id="btn-fetch-tcggo-missing" type="button" title="Fragt fehlende CM-Preise für alle noch unbewerteten Karten gezielt über TCGGO Ultra (Near Mint) ab" style="border-color: rgba(56, 189, 248, 0.4); color: #7dd3fc;">
+              <svg style="width: 14px; height: 14px;" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
+              </svg>
+              TCGGO Preise abfragen
+            </button>
             <button class="shadcn-btn shadcn-btn-secondary" id="btn-refresh-bulk-db" type="button" title="Fragt Supabase neu ab nach kürzlich gescannten Preisen & Bildern">
               <svg style="width: 14px; height: 14px;" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
@@ -5316,6 +5323,7 @@ function renderBulkScanTab(container) {
   const btnSelect = wrapper.querySelector('#btn-select-csv');
   const btnNewUpload = wrapper.querySelector('#btn-new-csv-upload');
   const btnRefreshBulkDb = wrapper.querySelector('#btn-refresh-bulk-db');
+  const btnFetchTcggoMissing = wrapper.querySelector('#btn-fetch-tcggo-missing');
   const btnOpenSetBuilder = wrapper.querySelector('#btn-open-set-builder');
   const processingInd = wrapper.querySelector('#bulk-processing-indicator');
   const resultsArea = wrapper.querySelector('#bulk-results-area');
@@ -5575,6 +5583,70 @@ function renderBulkScanTab(container) {
       btnRefreshBulkDb.textContent = origText;
     }
   });
+
+  if (btnFetchTcggoMissing) {
+    btnFetchTcggoMissing.addEventListener('click', async () => {
+      const items = bulkScannerInstance.scanItems || [];
+      if (items.length === 0) return;
+
+      const missingItems = items.filter(
+        (it) => !it.isManualPrice && it.priceSource !== 'cm_db' && !hasBulkCardmarketPrice(it)
+      );
+      const tcggoItems = items.filter((it) => !it.isManualPrice && it.priceSource === 'tcggo');
+      const targetItems = missingItems.length > 0 ? missingItems : tcggoItems;
+
+      if (targetItems.length === 0) {
+        showToast('Alle Karten haben bereits einen CM-Preis.');
+        return;
+      }
+
+      btnFetchTcggoMissing.disabled = true;
+      const origHtml = btnFetchTcggoMissing.innerHTML;
+      btnFetchTcggoMissing.textContent = `TCGGO: 0/${targetItems.length}...`;
+
+      const beforeIdsWithPrice = new Set(
+        targetItems.filter((it) => hasBulkCardmarketPrice(it)).map((it) => it.id)
+      );
+
+      try {
+        const res = await batchEnrichItemsWithTcgGo(targetItems, {
+          forceRefresh: true,
+          onProgress: (done, total) => {
+            btnFetchTcggoMissing.textContent = `TCGGO: ${done}/${total}...`;
+          },
+        });
+
+        for (const it of targetItems) {
+          if (hasBulkCardmarketPrice(it) && !beforeIdsWithPrice.has(it.id)) {
+            bulkRecentlyRefreshedIds.add(it.id);
+          }
+        }
+
+        renderResults(bulkScannerInstance.scanItems);
+
+        if (res.lastError && res.matched === 0) {
+          showToast(`TCGGO Fehler: ${res.lastError}`, 'error');
+        } else {
+          showToast(
+            `TCGGO: ${res.matched} von ${res.total} Preisen gefunden (${res.callsUsed} API-Calls, ${res.cacheHits} Cache)`
+          );
+        }
+
+        if (activeStreamQueue && activeStreamQueue.length > 0) {
+          await pushNewStreamQueue(bulkScannerInstance.scanItems, {
+            index: streamOverlayInstance?.currentIndex ?? activeStreamIndex ?? 0,
+            silentToast: true,
+          });
+        }
+      } catch (err) {
+        console.error('TCGGO trigger error:', err);
+        showToast(`TCGGO Fehler: ${err?.message || 'Unbekannter Fehler'}`, 'error');
+      } finally {
+        btnFetchTcggoMissing.disabled = false;
+        btnFetchTcggoMissing.innerHTML = origHtml;
+      }
+    });
+  }
 
   // Entire dropzone area opens file picker on click (with event recursion check)
   dropzone.addEventListener('click', (e) => {

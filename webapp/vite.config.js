@@ -45,7 +45,7 @@ function tcgGoProxyPlugin() {
           return res;
         };
         try {
-          const handlerPath = pathToFileURL(path.resolve(__dirname, '..', 'api', 'tcggo.js')).href;
+          const handlerPath = pathToFileURL(path.resolve(__dirname, 'api', 'tcggo.js')).href;
           const mod = await import(handlerPath);
           await mod.default(req, res);
         } catch (err) {

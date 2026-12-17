@@ -438,10 +438,29 @@ function applyTcgGoCardToItem(item, card, sourceLabel = 'TCGGO NM') {
 async function getSupabaseAccessToken() {
   try {
     const { data } = await supabase.auth.getSession();
-    return data?.session?.access_token || null;
-  } catch {
-    return null;
-  }
+    if (data?.session?.access_token) {
+      return data.session.access_token;
+    }
+  } catch {}
+
+  try {
+    if (typeof localStorage !== 'undefined') {
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (key && (key.includes('supabase') || key.includes('auth-token') || key.includes('tcg_user_session'))) {
+          const val = localStorage.getItem(key);
+          if (!val) continue;
+          const parsed = JSON.parse(val);
+          const token = parsed?.access_token || parsed?.currentSession?.access_token || null;
+          if (typeof token === 'string' && token.length >= 20) {
+            return token;
+          }
+        }
+      }
+    }
+  } catch {}
+
+  return null;
 }
 
 async function callTcgGoProxy(params, accessToken, fetchFn = fetch) {
@@ -500,9 +519,12 @@ function prepareItemMeta(item) {
  */
 export async function batchEnrichItemsWithTcgGo(items, options = {}) {
   const list = Array.isArray(items) ? items.filter(Boolean) : [];
-  if (list.length === 0) return { callsUsed: 0, cacheHits: 0, matched: 0 };
+  if (list.length === 0) {
+    return { callsUsed: 0, cacheHits: 0, matched: 0, total: 0, lastError: null };
+  }
 
   const maxCalls = Number.isFinite(options.maxCalls) ? options.maxCalls : MAX_TCGGO_CALLS_PER_RUN;
+  const forceRefresh = options.forceRefresh === true;
   const onProgress = typeof options.onProgress === 'function' ? options.onProgress : null;
   const fetchFn = options.fetchFn || fetch;
   const budget = { used: 0 };
@@ -513,13 +535,15 @@ export async function batchEnrichItemsWithTcgGo(items, options = {}) {
   const now = Date.now();
   let cacheHits = 0;
   let matched = 0;
+  let lastError = null;
   const staleWithCmId = [];
   const unseenNeedsSearch = [];
 
   for (const m of metas) {
     const cachedRow = cacheMap.get(m.lookupKey);
     const fetchedMs = cachedRow?.fetched_at ? new Date(cachedRow.fetched_at).getTime() : 0;
-    const isFresh = Boolean(cachedRow && Number.isFinite(fetchedMs) && now - fetchedMs < CACHE_TTL_MS);
+    const isFresh =
+      !forceRefresh && Boolean(cachedRow && Number.isFinite(fetchedMs) && now - fetchedMs < CACHE_TTL_MS);
 
     if (isFresh) {
       const card = cacheRowToCard(cachedRow);
@@ -546,8 +570,18 @@ export async function batchEnrichItemsWithTcgGo(items, options = {}) {
   const accessToken =
     options.accessToken !== undefined ? options.accessToken : await getSupabaseAccessToken();
 
-  if (!accessToken || (staleWithCmId.length === 0 && unseenNeedsSearch.length === 0)) {
-    return { callsUsed: budget.used, cacheHits, matched };
+  if (staleWithCmId.length === 0 && unseenNeedsSearch.length === 0) {
+    return { callsUsed: budget.used, cacheHits, matched, total: list.length, lastError };
+  }
+
+  if (!accessToken) {
+    return {
+      callsUsed: budget.used,
+      cacheHits,
+      matched,
+      total: list.length,
+      lastError: 'Nicht eingeloggt (kein Supabase-Token)',
+    };
   }
 
   const toPersist = [];
@@ -588,7 +622,8 @@ export async function batchEnrichItemsWithTcgGo(items, options = {}) {
           }
         }
       } catch (err) {
-        console.warn('[TCGGO batch] warning:', err.message);
+        lastError = err?.message || 'TCGGO Batch-Fehler';
+        console.warn('[TCGGO batch] warning:', lastError);
       }
 
       if (onProgress) {
@@ -632,7 +667,8 @@ export async function batchEnrichItemsWithTcgGo(items, options = {}) {
           toPersist.push({ lookupKey: m.lookupKey, game: m.game, card: best });
         }
       } catch (err) {
-        console.warn('[TCGGO search] warning:', searchName, m.cardNum, err.message);
+        lastError = err?.message || 'TCGGO Suchfehler';
+        console.warn('[TCGGO search] warning:', searchName, m.cardNum, lastError);
       }
 
       if (onProgress) {
@@ -655,7 +691,7 @@ export async function batchEnrichItemsWithTcgGo(items, options = {}) {
     await upsertTcgGoCache(toPersist, accessToken);
   }
 
-  return { callsUsed: budget.used, cacheHits, matched };
+  return { callsUsed: budget.used, cacheHits, matched, total: list.length, lastError };
 }
 
 /**
