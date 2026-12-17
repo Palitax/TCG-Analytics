@@ -2,7 +2,7 @@ import { parseCSV, normalizeScanData, extractCardCode, parseCardCodeComponents, 
 import { getGermanCardDetails, formatCardMeta, translateCardName, getEnglishPokemonName, translateSetName, detectSetFromFraction } from './tcg-translations.js';
 import { supabase, SUPABASE_URL, SUPABASE_ANON_KEY } from './supabase.js';
 import { fetchTCGPlayerPrice, getTCGPlayerSearchUrl } from './tcgplayer-service.js';
-import { lookupCardmarketGuideFallback } from './cardmarket-guide-service.js';
+import { batchEnrichItemsWithTcgGo, enrichSingleItemWithTcgGo } from './tcggo-service.js';
 import {
   getManualPriceForCard,
   fetchRemoteManualPricesIndex,
@@ -173,7 +173,7 @@ export class BulkScanner {
     // Pre-fetch fresh Supabase `/Manual/*` index once for the entire batch
     await fetchRemoteManualPricesIndex(true);
 
-    // High performance concurrency pool (6 parallel workers)
+    // Phase 1: High performance local/DB matching (Manual Prices + Chrome Extension `price_history`)
     const CONCURRENCY = 6;
     let currentIndex = 0;
 
@@ -181,7 +181,7 @@ export class BulkScanner {
       while (currentIndex < items.length) {
         const idx = currentIndex++;
         const item = items[idx];
-        await this.enrichItemWithMarketData(item);
+        await this.enrichItemWithMarketData(item, { deferTcgGo: true });
         completed++;
         if (onProgress) {
           onProgress(completed, total, item.nameDe || item.detectedName || item.rawName || `Karte #${item.index}`);
@@ -193,12 +193,69 @@ export class BulkScanner {
     const workerPromises = Array.from({ length: workerCount }, () => worker());
     await Promise.all(workerPromises);
 
+    // Phase 2: TCGGO Ultra batch enrichment for remaining singles (24h cache -> 20-ID batches -> search)
+    const needsTcgGo = items.filter(
+      (it) => !it.isManualPrice && it.priceSource !== 'cm_db' && (it.detectedCode || it.detectedName || it.rawName)
+    );
+    if (needsTcgGo.length > 0) {
+      if (onProgress) {
+        onProgress(0, needsTcgGo.length, `TCGGO Ultra prüft ${needsTcgGo.length} Karten...`);
+      }
+      await batchEnrichItemsWithTcgGo(needsTcgGo, {
+        onProgress: (done, batchTotal, label) => {
+          if (onProgress) {
+            onProgress(done, batchTotal, `TCGGO: ${label || ''}`);
+          }
+        },
+      });
+
+      // Fallback image/TCGPlayer only for items still missing them after TCGGO
+      const stillMissingMeta = needsTcgGo.filter((it) => !it.imageUrl || it.tcgplayerPrice == null);
+      if (stillMissingMeta.length > 0) {
+        let metaIdx = 0;
+        const metaWorker = async () => {
+          while (metaIdx < stillMissingMeta.length) {
+            const it = stillMissingMeta[metaIdx++];
+            await this.fillFallbackMeta(it);
+          }
+        };
+        await Promise.all(
+          Array.from({ length: Math.min(CONCURRENCY, stillMissingMeta.length) }, () => metaWorker())
+        );
+      }
+    }
+
     this.scanItems = items;
     this.isProcessing = false;
     return this.scanItems;
   }
 
-  async enrichItemWithMarketData(item) {
+  async fillFallbackMeta(item) {
+    const code = (item.detectedCode || item.rawCode || '').trim();
+    const rawFullName = item.detectedName || item.rawName || '';
+    const cleanName = rawFullName.replace(/\([^)]*\)/g, '').split(/\s+LV\./i)[0].trim();
+
+    if (!item.imageUrl) {
+      const fallbackImg = await fetchCardImageFromDB(null, code, cleanName, item.rawSet || item.setNameDe);
+      if (fallbackImg) item.imageUrl = fallbackImg;
+    }
+
+    if (item.tcgplayerPrice == null) {
+      try {
+        const meta = formatCardMeta(null, item.nameDe || cleanName, item.setNameDe || item.rawSet, code, item.tcg);
+        const tcgplayerData = await fetchTCGPlayerPrice(meta, item);
+        item.tcgplayerPrice = tcgplayerData?.priceUsd || null;
+        item.tcgplayerMarketPrice = tcgplayerData?.marketPrice || null;
+        item.tcgplayerLowPrice = tcgplayerData?.lowPrice || null;
+        item.tcgplayerUrl = tcgplayerData?.url || getTCGPlayerSearchUrl(meta, item);
+      } catch (e) {
+        item.tcgplayerPrice = null;
+        item.tcgplayerUrl = getTCGPlayerSearchUrl(null, item);
+      }
+    }
+  }
+
+  async enrichItemWithMarketData(item, options = {}) {
     const code = (
       item.detectedCode ||
       extractCardCode(item.whatnot?.beschreibung) ||
@@ -689,50 +746,16 @@ export class BulkScanner {
       item.setNameDe = germanDetails.setNameDe || item.rawSet || '';
       item.variant = germanDetails.variant || item.variant || parsedComp?.variantTag || null;
 
-      // Base-Layer Fallback: Official Cardmarket S3 Daily Price Guide (`cm_price_guide`)
-      try {
-        const guideMatch = await lookupCardmarketGuideFallback({
-          nameEn: nameEn || cleanName,
-          nameDe: item.nameDe || cleanName,
-          code,
-          tcg: item.tcg || 'Pokemon',
-          isSealed: false,
-        });
-        if (guideMatch && guideMatch.primary_price !== null) {
-          item.status = 'matched';
-          item.priceSource = 'cm_s3_guide';
-          item.lastPrice = guideMatch.primary_price;
-          item.lastCheckDate = guideMatch.snapshot_date || null;
-          item.lastCheckRelative = guideMatch.snapshot_date ? `CM S3 (${guideMatch.snapshot_date})` : 'CM S3 Guide';
-          item.filterInfo = 'CM S3 Trend (Global)';
-          item.cmGuideProduct = guideMatch;
-        }
-      } catch (e) {
-        // Silently fall through if S3 guide table is not yet initialized
-      }
+      item.status = 'needs_review';
+      item.priceSource = null;
+      item.lastPrice = null;
+      item.lastCheckDate = null;
+      item.lastCheckRelative = null;
+      item.filterInfo = defaultFilterInfo;
 
-      if (item.priceSource !== 'cm_s3_guide') {
-        item.status = 'needs_review';
-        item.lastPrice = null;
-        item.lastCheckDate = null;
-        item.lastCheckRelative = null;
-        item.filterInfo = defaultFilterInfo;
-      }
-      if (!item.imageUrl) {
-        const fallbackImg = await fetchCardImageFromDB(null, code, cleanName, item.rawSet || item.setNameDe);
-        if (fallbackImg) item.imageUrl = fallbackImg;
-      }
-
-      try {
-        const meta = formatCardMeta(null, item.nameDe || cleanName, item.setNameDe || item.rawSet, code, item.tcg);
-        const tcgplayerData = await fetchTCGPlayerPrice(meta, item);
-        item.tcgplayerPrice = tcgplayerData?.priceUsd || null;
-        item.tcgplayerMarketPrice = tcgplayerData?.marketPrice || null;
-        item.tcgplayerLowPrice = tcgplayerData?.lowPrice || null;
-        item.tcgplayerUrl = tcgplayerData?.url || getTCGPlayerSearchUrl(meta, item);
-      } catch (e) {
-        item.tcgplayerPrice = null;
-        item.tcgplayerUrl = getTCGPlayerSearchUrl(null, item);
+      if (!options.deferTcgGo) {
+        await enrichSingleItemWithTcgGo(item);
+        await this.fillFallbackMeta(item);
       }
 
       return item;

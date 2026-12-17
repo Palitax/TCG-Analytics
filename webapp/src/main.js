@@ -373,7 +373,7 @@ async function refreshBulkItemsFromExternalCm({ triggerEvent = null, fromFocusRe
         await bulkScannerInstance.enrichItemWithMarketData(item);
 
         const dbHasPrice = hasBulkCardmarketPrice(item);
-        const dbIsS3Fallback = item.priceSource === 'cm_s3_guide';
+        const dbIsS3Fallback = item.priceSource === 'cm_s3_guide' || item.priceSource === 'tcggo';
 
         // If the extension just scanned a live Cardmarket price for this card and DB lookup didn't match (or only hit S3 fallback),
         // apply the live extension scan directly so the exact price displays immediately.
@@ -419,13 +419,23 @@ async function refreshBulkItemsFromExternalCm({ triggerEvent = null, fromFocusRe
           item.previousPrice = fallbackPrevPrice;
           item.previousCheckDate = beforeSnapshot.checkDate;
           item.previousCheckRelative =
-            beforeSnapshot.checkRelative || (beforeSnapshot.source === 'cm_s3_guide' ? 'CM S3 Guide' : null);
+            beforeSnapshot.checkRelative ||
+            (beforeSnapshot.source === 'tcggo'
+              ? 'TCGGO NM'
+              : beforeSnapshot.source === 'cm_s3_guide'
+                ? 'CM S3 Guide'
+                : null);
           item.previousScannedAt = beforeSnapshot.scannedAt;
           item.priceDelta = computePriceDelta(item.lastPrice, fallbackPrevPrice, {
             previousDate: item.previousCheckDate,
             previousRelative: item.previousCheckRelative,
             previousScannedAt: item.previousScannedAt,
-            source: beforeSnapshot.source === 'cm_s3_guide' ? 's3_fallback' : 'live_sync'
+            source:
+              beforeSnapshot.source === 'tcggo'
+                ? 'tcggo_fallback'
+                : beforeSnapshot.source === 'cm_s3_guide'
+                  ? 's3_fallback'
+                  : 'live_sync'
           });
         }
       }
@@ -500,7 +510,7 @@ async function refreshStreamItemFromExternalCm(triggerEvent = null) {
         latestExternalCmScanEvent.ts >= openedAt - 5000
         ? latestExternalCmScanEvent
         : null);
-    if (ev && ev.price != null && (!hasBulkCardmarketPrice(item) || item.priceSource === 'cm_s3_guide')) {
+    if (ev && ev.price != null && (!hasBulkCardmarketPrice(item) || item.priceSource === 'cm_s3_guide' || item.priceSource === 'tcggo')) {
       await bulkScannerInstance.applyExternalCmScan(item, ev);
     }
   };
@@ -5518,13 +5528,23 @@ function renderBulkScanTab(container) {
             it.previousPrice = beforeSnap.price;
             it.previousCheckDate = beforeSnap.checkDate;
             it.previousCheckRelative =
-              beforeSnap.checkRelative || (beforeSnap.source === 'cm_s3_guide' ? 'CM S3 Guide' : null);
+              beforeSnap.checkRelative ||
+              (beforeSnap.source === 'tcggo'
+                ? 'TCGGO NM'
+                : beforeSnap.source === 'cm_s3_guide'
+                  ? 'CM S3 Guide'
+                  : null);
             it.previousScannedAt = beforeSnap.scannedAt;
             it.priceDelta = computePriceDelta(it.lastPrice, beforeSnap.price, {
               previousDate: it.previousCheckDate,
               previousRelative: it.previousCheckRelative,
               previousScannedAt: it.previousScannedAt,
-              source: beforeSnap.source === 'cm_s3_guide' ? 's3_fallback' : 'live_sync'
+              source:
+                beforeSnap.source === 'tcggo'
+                  ? 'tcggo_fallback'
+                  : beforeSnap.source === 'cm_s3_guide'
+                    ? 's3_fallback'
+                    : 'live_sync'
             });
           }
           if (nowHas && (beforeSnap.price === null || priceChanged || dateChanged)) {
@@ -5830,13 +5850,13 @@ function renderBulkScanTab(container) {
         </td>
         <td>
           ${priceCellHtml}
-          ${item.tcgplayerPrice ? `<div style="font-size: 0.72rem; color: #60a5fa; font-weight: 600; margin-top: 2px;">$ ${Number(item.tcgplayerPrice).toFixed(2)} (USD)</div>` : ''}
+          ${item.tcgplayerPrice ? `<div style="font-size: 0.72rem; color: #60a5fa; font-weight: 600; margin-top: 2px;">${item.tcgplayerCurrency === 'EUR' ? `€ ${Number(item.tcgplayerPrice).toFixed(2)} (TCGP)` : `$ ${Number(item.tcgplayerPrice).toFixed(2)} (USD)`}</div>` : ''}
         </td>
         <td class="bulk-check-details-cell" style="color: #94a3b8; font-size: 0.85rem;">${checkDetails}</td>
         <td class="bulk-status-cell">
           <span class="status-badge ${isMatched ? 'matched' : 'needs_review'}" style="display: inline-flex; align-items: center; gap: 6px;">
             <span style="display: inline-block; width: 6px; height: 6px; border-radius: 50%; background-color: ${isMatched ? '#22c55e' : '#a1a1aa'};"></span>
-            ${isMatched ? 'In DB' : 'Nicht in DB'}
+            ${isMatched ? (item.priceSource === 'tcggo' ? 'TCGGO NM' : 'In DB') : 'Nicht in DB'}
           </span>
         </td>
         <td style="text-align: right;">
