@@ -6,6 +6,7 @@
 
 import { getGermanCardDetails } from './tcg-translations.js';
 import { parseLocalizedNumber } from './whatnot-calculator.js';
+import { resolveCardTagsFromCsvRow } from './card-tags.js';
 
 export const WHATNOT_COLUMNS = [
   'Kategorie',
@@ -863,6 +864,30 @@ export function normalizeScanData(parsedCSV) {
     // 6. TCG Category Detection
     const detectedTcg = detectTCG(wUnterkategorie, wTitel, wBeschreibung, detectedCode);
 
+    // 6b. ScanConverter3000 Card Tags Extraction (SKU -> explicit column -> title/desc fallback)
+    const isBoosterItem =
+      /^BOOSTER/i.test(wArtikelnummer.trim()) ||
+      wTitel.includes('🎁') ||
+      /booster\s*pack/i.test(wTitel) ||
+      wVersandprofil.toLowerCase().includes('pack');
+    const rawTagsCol =
+      row['tags'] ||
+      row['tag'] ||
+      row['card_tags'] ||
+      row['kartentags'] ||
+      row['karten_tags'] ||
+      row['kartentyp'] ||
+      row['card_type'] ||
+      '';
+    const tagResolution = resolveCardTagsFromCsvRow({
+      artikelnummer: wArtikelnummer,
+      tagsColumn: rawTagsCol,
+      title: wTitel,
+      description: wBeschreibung,
+      game: wUnterkategorie || detectedTcg,
+      isBooster: isBoosterItem,
+    });
+
     // 7. Structured Whatnot Object (for storage & re-export)
     const whatnotObject = {
       kategorie: wKategorie,
@@ -926,6 +951,8 @@ export function normalizeScanData(parsedCSV) {
       buyInSource: buyInPrice !== null ? 'csv' : null,
       quantity: wMenge,
       tcg: detectedTcg,
+      tags: tagResolution.tags,
+      tagSource: tagResolution.tagSource,
       detectedCode,
       detectedName,
       status: detectedCode ? 'matched' : 'needs_review',

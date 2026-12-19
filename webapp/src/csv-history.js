@@ -1,6 +1,7 @@
 import { supabase, SUPABASE_URL, SUPABASE_ANON_KEY } from './supabase.js';
 import { parseCSV, normalizeScanData, parseCardCodeComponents } from './csv-parser.js';
 import { parseLocalizedNumber, resolveCardBuyInPrice } from './whatnot-calculator.js';
+import { sanitizeCardTagsList, getEffectiveCardTags, parseTagsColumnValue } from './card-tags.js';
 
 const CSV_HISTORY_CARD_ID = '__CSV_HISTORY__';
 const CSV_HISTORY_TCG = 'CsvHistory';
@@ -176,6 +177,12 @@ function sanitizeCardSnapshot(raw, fallbackIdx = 1) {
   const neededPrice = sanitizePriceNum(raw.neededPrice ?? raw.needed_price);
   const cardTypeId = String(raw.cardTypeId ?? raw.card_type_id ?? '').trim().slice(0, 64);
   const cardTypeName = String(raw.cardTypeName ?? raw.card_type_name ?? raw.cardType ?? '').trim().slice(0, 80);
+  const tags = Array.isArray(raw.tags)
+    ? sanitizeCardTagsList(raw.tags, { game: tcg })
+    : typeof raw.tags === 'string' && raw.tags.trim()
+      ? parseTagsColumnValue(raw.tags, { game: tcg })
+      : [];
+  const tagSource = typeof raw.tagSource === 'string' && raw.tagSource.trim() ? raw.tagSource.trim().slice(0, 16) : null;
   const note = String(raw.note ?? raw.streamNote ?? raw.notiz ?? '').trim().slice(0, 500);
   const soldPrice = sanitizePriceNum(raw.soldPrice);
   const isSold = Boolean(raw.isSold || soldPrice !== null);
@@ -209,6 +216,8 @@ function sanitizeCardSnapshot(raw, fallbackIdx = 1) {
     neededPrice,
     cardTypeId,
     cardTypeName,
+    tags,
+    tagSource,
     note,
     soldPrice,
     isSold,
@@ -243,6 +252,8 @@ function compactCardForStorage(card, { stripImage = false } = {}) {
   if (card.neededPrice !== null && card.neededPrice !== undefined) out.neededPrice = card.neededPrice;
   if (card.cardTypeId) out.cardTypeId = card.cardTypeId;
   if (card.cardTypeName) out.cardTypeName = card.cardTypeName;
+  if (Array.isArray(card.tags) && card.tags.length > 0) out.tags = card.tags;
+  if (card.tagSource) out.tagSource = card.tagSource;
   if (card.note) out.note = card.note;
   if (card.soldPrice !== null && card.soldPrice !== undefined) out.soldPrice = card.soldPrice;
   if (card.isSold) out.isSold = true;
@@ -301,6 +312,8 @@ export function buildCardSnapshots(items) {
           neededPrice: sanitizePriceNum(item.neededPrice),
           cardTypeId: item.cardTypeId || '',
           cardTypeName: item.cardTypeName || '',
+          tags: getEffectiveCardTags(item),
+          tagSource: item.tagSource || null,
           note: item.note || '',
           soldPrice: sanitizePriceNum(item.soldPrice),
           isSold: Boolean(item.isSold),
@@ -374,6 +387,11 @@ export function parseCardsFromCsvContent(csvContent) {
         const neededRaw = rawRow['needed_price'] ?? rawRow['benoetigt'] ?? rawRow['Benötigt (€)'] ?? '';
         const neededPrice = sanitizePriceNum(neededRaw);
         const cardTypeName = String(rawRow['kartentyp'] ?? rawRow['Kartentyp'] ?? rawRow['card_type'] ?? '').trim();
+        const rawCsvTags = rawRow['tags'] ?? rawRow['Tags'] ?? rawRow['tag'] ?? rawRow['Tag'] ?? '';
+        const parsedTags =
+          Array.isArray(norm.tags) && norm.tags.length > 0
+            ? norm.tags
+            : parseTagsColumnValue(rawCsvTags || cardTypeName, { game: norm.tcg });
         const note = String(rawRow['notiz'] ?? rawRow['Notiz'] ?? rawRow['note'] ?? rawRow['Note'] ?? '').trim();
         const statusStr = String(rawRow['status'] || rawRow['Status'] || '').toLowerCase();
 
@@ -395,6 +413,8 @@ export function parseCardsFromCsvContent(csvContent) {
             buyInPrice: norm.buyInPrice ?? null,
             neededPrice,
             cardTypeName,
+            tags: parsedTags,
+            tagSource: norm.tagSource || (rawCsvTags ? 'column' : null),
             note,
             soldPrice,
             isSold: soldPrice !== null || statusStr === 'verkauft' || statusStr === 'sold',
@@ -1287,6 +1307,7 @@ export function buildStreamSummaryCsv(items, getVoteFn = null) {
     'Verkauft (€)',
     'Benötigt (€)',
     'Kartentyp',
+    'Tags',
     'Cardmarket (€)',
     'EK (€)',
     'Preis-Quelle',
@@ -1320,6 +1341,7 @@ export function buildStreamSummaryCsv(items, getVoteFn = null) {
       formatCsvDecimal(card.soldPrice),
       formatCsvDecimal(card.neededPrice),
       card.cardTypeName || '',
+      Array.isArray(card.tags) ? card.tags.join(', ') : '',
       formatCsvDecimal(card.cmPrice ?? card.price),
       formatCsvDecimal(card.buyInPrice),
       sourceLabel,

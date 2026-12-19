@@ -6151,3 +6151,123 @@ dialog.csv-detail-img-dialog::backdrop {
     border-inline-start: none;
   }
 }
+
+/* ==========================================================================
+   ScanConverter3000 Card Tag Pills (Stream Overlay, Bulk Scan & CSV History)
+   6-tier semantic color hierarchy matching ScanConverter3000 CardTagsUI
+   ========================================================================== */
+
+.tcg-tag-pills-row {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  vertical-align: middle;
+}
+
+.tcg-tag-pills-row.is-size-lg {
+  gap: 6px;
+}
+
+.tcg-tag-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  user-select: none;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.08);
+  color: #f4f4f5;
+}
+
+.tcg-tag-pill.is-size-sm {
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 5px;
+  font-size: 0.6875rem;
+}
+
+.tcg-tag-pill.is-size-md {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 0.75rem;
+}
+
+.tcg-tag-pill.is-size-lg {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 7px;
+  font-size: 0.8125rem;
+  letter-spacing: 0.015em;
+}
+
+.tcg-tag-pill-icon {
+  width: 10px;
+  height: 10px;
+  flex-shrink: 0;
+}
+
+.tcg-tag-pill.is-size-lg .tcg-tag-pill-icon {
+  width: 12px;
+  height: 12px;
+}
+
+/* Tier 1: Value / EK Status (High-Value, AR High Value, SR High Value) */
+.tcg-tag-pill.is-tier-value {
+  background: rgba(255, 255, 255, 0.13);
+  color: #fafafa;
+  border-color: rgba(255, 255, 255, 0.34);
+}
+
+/* Tier 2: Chase / Top-Tier Rarities (SAR, SIR, UR, MUR, Masterball, SEC, Manga) */
+.tcg-tag-pill.is-tier-chase {
+  background: rgba(251, 191, 36, 0.14);
+  color: #fde68a;
+  border-color: rgba(251, 191, 36, 0.38);
+}
+
+/* Tier 3: Special / Mid-Tier Rarities (SR, AR, IR, CHR, ACE, RR Tag Team, Promo) */
+.tcg-tag-pill.is-tier-special {
+  background: rgba(167, 139, 250, 0.14);
+  color: #ddd6fe;
+  border-color: rgba(167, 139, 250, 0.35);
+}
+
+/* Tier 4: Vintage / Era & Foil (Vintage, Old Back, 1st Ed, Holo, Reverse Holo, GX) */
+.tcg-tag-pill.is-tier-vintage {
+  background: rgba(56, 189, 248, 0.13);
+  color: #bae6fd;
+  border-color: rgba(56, 189, 248, 0.34);
+}
+
+/* Tier 5: Standard Rarities (RRR, RR, R, UC, U, C, Non-Holo) */
+.tcg-tag-pill.is-tier-standard {
+  background: rgba(161, 161, 170, 0.12);
+  color: #d4d4d8;
+  border-color: rgba(161, 161, 170, 0.26);
+}
+
+/* Tier 6: Custom Tags defined in ScanConverter3000 */
+.tcg-tag-pill.is-tier-custom {
+  background: rgba(16, 185, 129, 0.14);
+  color: #a7f3d0;
+  border-color: rgba(16, 185, 129, 0.36);
+}
+
+/* Overflow counter (+N) */
+.tcg-tag-pill.is-tier-overflow {
+  background: rgba(255, 255, 255, 0.06);
+  color: #a1a1aa;
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+@media (forced-colors: active) {
+  .tcg-tag-pill {
+    border: 1px solid CanvasText;
+    forced-color-adjust: auto;
+  }
+}

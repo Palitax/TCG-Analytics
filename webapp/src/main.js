@@ -55,6 +55,11 @@ import {
   clearCardTypesMemory,
 } from './card-types.js';
 import {
+  getEffectiveCardTags,
+  sanitizeCardTagsList,
+  renderCardTagPillsHtml,
+} from './card-tags.js';
+import {
   loadWhatnotSettings,
   calculateCardTypeBreakEven,
   evaluateSoldAgainstBreakEven,
@@ -6007,6 +6012,13 @@ function renderBulkScanTab(container) {
         `;
 
       const origIdx = item.originalIndex !== undefined ? item.originalIndex : index + 1;
+      const bulkCardTags = getEffectiveCardTags(item);
+      const bulkCardTagsHtml = renderCardTagPillsHtml(bulkCardTags, {
+        size: 'sm',
+        maxVisible: 3,
+        tagSource: item.tagSource || null,
+        wrapperClass: 'bulk-card-tags-row',
+      });
 
       tr.innerHTML = `
         <td><strong style="color: #38bdf8;">#${origIdx}</strong></td>
@@ -6027,7 +6039,10 @@ function renderBulkScanTab(container) {
             <strong>${nameDe}</strong>
             ${nameEn && nameEn !== nameDe ? `<span style="color: #a1a1aa; font-size: 0.75rem; margin-left: 4px;">(${nameEn})</span>` : ''}
           </div>
-          ${setNameDe ? `<div style="color: #71717a; font-size: 0.75rem; margin-top: 2px;">📁 ${setNameDe}</div>` : ''}
+          <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 3px;">
+            ${setNameDe ? `<span style="color: #71717a; font-size: 0.75rem;">📁 ${setNameDe}</span>` : ''}
+            ${bulkCardTagsHtml}
+          </div>
         </td>
         <td>
           ${priceCellHtml}
@@ -8149,6 +8164,11 @@ function sanitizeStreamQueueItem(item) {
     quantity: item.quantity ?? 1,
     tcg: item.tcg || 'Pokemon',
     detectedTcg: item.detectedTcg || item.tcg || 'Pokemon',
+    tags: sanitizeCardTagsList(
+      Array.isArray(item.tags) && item.tags.length > 0 ? item.tags : getEffectiveCardTags(item),
+      { game: item.tcg || item.detectedTcg || '' }
+    ),
+    tagSource: item.tagSource || null,
     detectedCode: item.detectedCode || null,
     detectedName: item.detectedName || '',
     status: item.status || 'matched',
@@ -9509,6 +9529,7 @@ function openCsvHistoryDetailModal(entryId, options = {}) {
         card.filterInfo,
         card.format,
         card.cardTypeName,
+        ...(Array.isArray(card.tags) ? card.tags : []),
         card.note,
         String(card.idx),
       ]
@@ -9665,6 +9686,11 @@ function openCsvHistoryDetailModal(entryId, options = {}) {
                     <span class="csv-detail-meta-pill">${escapeHtmlText(card.condition)}</span>
                     <span class="csv-detail-meta-pill">${escapeHtmlText(card.language)}</span>
                     ${card.quantity > 1 ? `<span class="csv-detail-meta-pill is-qty">${card.quantity}×</span>` : ''}
+                    ${renderCardTagPillsHtml(getEffectiveCardTags(card), {
+                      size: 'sm',
+                      maxVisible: 3,
+                      tagSource: card.tagSource || null,
+                    })}
                   </div>
                   ${
                     card.note && card.note.trim()

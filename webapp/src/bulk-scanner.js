@@ -1,4 +1,5 @@
 import { parseCSV, normalizeScanData, extractCardCode, parseCardCodeComponents, WHATNOT_COLUMNS } from './csv-parser.js';
+import { encodeTagsIntoSku, getEffectiveCardTags } from './card-tags.js';
 import { getGermanCardDetails, formatCardMeta, translateCardName, getEnglishPokemonName, translateSetName, detectSetFromFraction } from './tcg-translations.js';
 import { supabase, SUPABASE_URL, SUPABASE_ANON_KEY } from './supabase.js';
 import { fetchTCGPlayerPrice, getTCGPlayerSearchUrl } from './tcgplayer-service.js';
@@ -881,10 +882,11 @@ export class BulkScanner {
   exportEnrichedCSV() {
     if (this.scanItems.length === 0) return null;
 
-    const headers = ['Card Number', 'Name', 'File', 'Condition', 'Language', 'Last Price (€)', 'Last Check', 'Filter Info', 'Status'];
+    const headers = ['Card Number', 'Name', 'Tags', 'File', 'Condition', 'Language', 'Last Price (€)', 'Last Check', 'Filter Info', 'Status'];
     const rows = this.scanItems.map((item) => [
       `"${item.detectedCode || ''}"`,
       `"${item.detectedName || item.rawName || ''}"`,
+      `"${getEffectiveCardTags(item).join(', ').replace(/"/g, '""')}"`,
       `"${item.rawFile || ''}"`,
       `"${item.rawCondition || 'Near Mint'}"`,
       `"${item.rawLanguage || 'EN'}"`,
@@ -929,7 +931,11 @@ export class BulkScanner {
         w.gefahrgut || 'Not Hazmat',
         w.zustand || (item.rawCondition === 'NM' ? 'Near Mint' : item.rawCondition) || 'Near Mint',
         w.stueckpreis || '',
-        w.artikelnummer || `CARD-${String(item.index || 1).padStart(4, '0')}`,
+        encodeTagsIntoSku(
+          w.artikelnummer || `CARD-${String(item.index || 1).padStart(4, '0')}`,
+          Array.isArray(item.tags) ? item.tags : [],
+          `CARD-${String(item.index || 1).padStart(4, '0')}`
+        ),
         w.bildUrl1 || item.imageUrl || '',
         w.bildUrl2 || item.imageBackUrl || '',
         w.bildUrl3 || '',

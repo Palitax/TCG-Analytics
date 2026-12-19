@@ -2,6 +2,10 @@ import { getGermanCardDetails, formatCardMeta, resolveOverlayNames } from './tcg
 import { extractCardCode, parseCardCodeComponents } from './csv-parser.js';
 import { saveManualPrice, removeManualPrice } from './manual-prices.js';
 import {
+  getEffectiveCardTags,
+  renderCardTagPillsHtml,
+} from './card-tags.js';
+import {
   DEFAULT_WHATNOT_SETTINGS,
   WHATNOT_PRESETS,
   loadWhatnotSettings,
@@ -954,6 +958,12 @@ export class StreamOverlay {
     const langFlag = getLanguageFlag(card.rawLanguage);
     const metrics = calculateCardWhatnotMetrics(card, this.whatnotSettings);
     const currentVote = this.resolveVoteForCard(card);
+    const cardTags = getEffectiveCardTags(card);
+    const cardTagsHtml = renderCardTagPillsHtml(cardTags, {
+      size: 'sm',
+      maxVisible: 3,
+      tagSource: card.tagSource || null,
+    });
 
     return `
       <div class="so-list-card-item ${isCurrent ? 'is-current' : ''} ${isSold ? 'is-sold' : ''} ${currentVote === 'up' ? 'is-vote-up' : ''} ${currentVote === 'down' ? 'is-vote-down' : ''}" data-card-idx="${originalIndex}">
@@ -970,6 +980,7 @@ export class StreamOverlay {
             ${variantTag ? `<span class="so-list-pill" style="background: rgba(168,85,247,0.15); color: #d8b4fe; border-color: rgba(168,85,247,0.3); font-weight: 700;">${variantTag}</span>` : ''}
           </div>
           <div style="display: flex; gap: 6px; margin-top: 4px; align-items: center; flex-wrap: wrap;">
+            ${cardTagsHtml}
             <span class="so-list-pill">${card.rawCondition || 'NM'}</span>
             <span class="so-list-pill">${langFlag} ${card.rawLanguage || 'EN'}</span>
             ${this.whatnotSettings.showBuyIn && metrics.buyInPrice !== null ? `<span class="so-list-pill is-ek">EK ${formatEuro(metrics.buyInPrice)}</span>` : ''}
@@ -1300,8 +1311,9 @@ export class StreamOverlay {
       const nameEn = (resolved.nameEn || '').toLowerCase();
       const setName = (resolved.setNameDe || '').toLowerCase();
       const code = (resolved.cardCode || '').toLowerCase();
+      const tagsStr = getEffectiveCardTags(card).join(' ').toLowerCase();
       const indexStr = String(originalIndex + 1);
-      return nameDe.includes(q) || nameEn.includes(q) || setName.includes(q) || code.includes(q) || indexStr === q;
+      return nameDe.includes(q) || nameEn.includes(q) || setName.includes(q) || code.includes(q) || tagsStr.includes(q) || indexStr === q;
     });
 
     return `
@@ -1620,6 +1632,12 @@ export class StreamOverlay {
     const showBuyIn = this.whatnotSettings.showBuyIn;
     const buyInSourceLabel = currentCard.buyInSource === 'csv' ? 'CSV' : (metrics.buyInPrice !== null ? 'Manuell' : 'Optional');
     const activeVote = this.resolveVoteForCard(currentCard);
+    const activeCardTags = getEffectiveCardTags(currentCard);
+    const activeCardTagsHtml = renderCardTagPillsHtml(activeCardTags, {
+      size: 'lg',
+      maxVisible: 4,
+      tagSource: currentCard.tagSource || null,
+    });
 
     this.container.innerHTML = `
       <div class="stream-overlay-active glass-panel ${this.isFullscreen ? 'is-fullscreen' : ''}">
@@ -1708,6 +1726,7 @@ export class StreamOverlay {
                     ${variantLabel || variantTag}
                   </div>
                 ` : ''}
+                ${activeCardTagsHtml}
               </div>
               <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
                 <div class="so-vote-group" role="group" aria-label="Karte bewerten">
