@@ -4756,6 +4756,314 @@ dialog.csv-detail-dialog::backdrop {
   padding: 36px 20px;
 }
 
+.so-header-and-note-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(220px, 290px);
+  gap: 14px;
+  align-items: start;
+}
+
+.so-note-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  background: var(--theme-surface);
+  border: 1px solid var(--theme-border);
+  border-radius: var(--theme-radius-lg);
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.so-note-card:focus-within {
+  border-color: rgba(255, 255, 255, 0.32);
+  background: #141418;
+}
+
+.so-note-card.has-note {
+  border-color: rgba(245, 158, 11, 0.38);
+}
+
+.so-note-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.so-note-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.6875rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--theme-muted);
+  cursor: pointer;
+}
+
+.so-note-card.has-note .so-note-label {
+  color: #fbbf24;
+}
+
+.so-note-header-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.so-note-status {
+  font-size: 0.68rem;
+  font-weight: 600;
+  color: var(--theme-subtle);
+}
+
+.so-note-status.is-saving {
+  color: #fbbf24;
+}
+
+.so-note-status.is-saved {
+  color: #4ade80;
+}
+
+.so-note-clear-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--theme-subtle);
+  font-size: 0.72rem;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.so-note-clear-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #ffffff;
+}
+
+.so-note-textarea {
+  width: 100%;
+  min-height: 68px;
+  padding: 7px 9px;
+  border-radius: var(--theme-radius);
+  border: 1px solid var(--theme-border-muted);
+  background: #09090b;
+  color: var(--theme-text);
+  font-family: inherit;
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  resize: vertical;
+  outline: none;
+  transition: border-color 0.15s ease;
+}
+
+.so-note-textarea::placeholder {
+  color: #52525b;
+}
+
+.so-note-textarea:focus {
+  border-color: rgba(255, 255, 255, 0.25);
+}
+
+.so-list-pill.is-note {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(245, 158, 11, 0.35);
+  color: #fcd34d;
+  font-weight: 600;
+}
+
+@media (max-width: 900px) {
+  .so-header-and-note-row {
+    grid-template-columns: 1fr;
+    text-align: left;
+  }
+}
+
+/* CSV Detail — Note Chip & Reader <dialog> */
+.csv-detail-note-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  margin-top: 5px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(245, 158, 11, 0.34);
+  background: rgba(245, 158, 11, 0.1);
+  color: #fcd34d;
+  font-family: inherit;
+  font-size: 0.72rem;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.csv-detail-note-chip:hover {
+  background: rgba(245, 158, 11, 0.18);
+  border-color: rgba(245, 158, 11, 0.55);
+  color: #fef08a;
+}
+
+.csv-detail-note-chip:focus-visible {
+  outline: 2px solid rgba(251, 191, 36, 0.6);
+  outline-offset: 1px;
+}
+
+.csv-detail-note-chip svg {
+  flex-shrink: 0;
+}
+
+.csv-detail-note-chip-label {
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.csv-detail-note-chip-preview {
+  color: #e4e4e7;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 240px;
+}
+
+.csv-detail-note-timeline-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(245, 158, 11, 0.34);
+  background: rgba(245, 158, 11, 0.12);
+  color: #fcd34d;
+  font-size: 0.68rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+dialog.csv-note-dialog {
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: var(--theme-radius-xl);
+  background: #121215;
+  color: #f4f4f5;
+  margin: auto;
+  width: min(480px, calc(100vw - 24px));
+  max-height: 85dvh;
+  overflow: hidden;
+  box-shadow: 0 30px 70px rgba(0, 0, 0, 0.92);
+}
+
+dialog.csv-note-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+dialog.csv-note-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.csv-note-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.78);
+  backdrop-filter: blur(5px);
+  -webkit-backdrop-filter: blur(5px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.csv-note-dialog-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px 20px;
+}
+
+.csv-note-dialog-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.csv-note-dialog-title-wrap {
+  min-width: 0;
+}
+
+.csv-note-dialog-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.6875rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #fbbf24;
+  margin-bottom: 4px;
+}
+
+.csv-note-dialog-title {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: #ffffff;
+  word-break: break-word;
+}
+
+.csv-note-dialog-sub {
+  margin: 3px 0 0;
+  font-size: 0.78rem;
+  color: var(--theme-muted);
+}
+
+.csv-note-dialog-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.csv-note-dialog-textarea {
+  width: 100%;
+  min-height: 130px;
+  padding: 12px 14px;
+  border-radius: var(--theme-radius-lg);
+  border: 1px solid var(--theme-border-hover);
+  background: #09090b;
+  color: #f4f4f5;
+  font-family: inherit;
+  font-size: 0.9rem;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  resize: vertical;
+}
+
+.csv-note-dialog-textarea:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.35);
+  outline-offset: 1px;
+}
+
+.csv-note-dialog-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.csv-note-dialog-meta {
+  font-size: 0.74rem;
+  color: var(--theme-subtle);
+}
+
+.csv-note-dialog-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
 /* Container-query responsive stacked cards for narrow screens */
 @container (width < 780px) {
   .csv-detail-table,
@@ -5781,7 +6089,8 @@ dialog.csv-detail-img-dialog::backdrop {
   .ct-info-link-btn,
   .ct-submit-btn,
   .csv-type-select,
-  .csv-type-manage-chip {
+  .csv-type-manage-chip,
+  .csv-detail-note-chip {
     min-height: 44px;
   }
   .so-list-vote-btn,
@@ -5795,7 +6104,9 @@ dialog.csv-detail-img-dialog::backdrop {
   .csv-detail-sort-select,
   .so-finish-input,
   .ct-input,
-  .csv-type-select {
+  .csv-type-select,
+  .so-note-textarea,
+  .csv-note-dialog-textarea {
     font-size: 16px;
     min-height: 44px;
   }

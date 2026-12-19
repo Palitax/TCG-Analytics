@@ -15,6 +15,15 @@ import {
   calculateCardWhatnotMetrics,
 } from './whatnot-calculator.js';
 
+function escapeNoteHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 function getGameSlug(item, code = '') {
   const tcg = (item.detectedTcg || item.tcg || '').toLowerCase();
   const c = code.toUpperCase();
@@ -214,6 +223,8 @@ export class StreamOverlay {
     this.savedStreamAt = null;
     this.streamSaveTitle = '';
     this.streamSaveDate = '';
+    this.noteSyncTimer = null;
+    this.hasPendingNoteSync = false;
     this.keyListener = null;
 
     this.bindKeyboardShortcuts();
@@ -328,6 +339,15 @@ export class StreamOverlay {
         return;
       }
 
+      // If typing inside the card note textarea, only blur on Escape
+      if (document.activeElement?.id === 'so-card-note-input') {
+        if (e.code === 'Escape') {
+          e.preventDefault();
+          document.activeElement.blur();
+        }
+        return;
+      }
+
       // If typing inside Buy-In input, handle only in that input's listener
       if (document.activeElement?.id === 'so-buyin-input') {
         return;
@@ -401,14 +421,88 @@ export class StreamOverlay {
   }
 
   destroy() {
+    if (this.noteSyncTimer) {
+      clearTimeout(this.noteSyncTimer);
+      this.noteSyncTimer = null;
+    }
     if (this.keyListener) {
       window.removeEventListener('keydown', this.keyListener);
       this.keyListener = null;
     }
   }
 
+  flushNoteInput({ triggerOnChange = true, trim = true } = {}) {
+    if (this.noteSyncTimer) {
+      clearTimeout(this.noteSyncTimer);
+      this.noteSyncTimer = null;
+    }
+    const currentCard = this.queue[this.currentIndex];
+    const noteEl = this.container?.querySelector('#so-card-note-input');
+    if (currentCard && noteEl) {
+      const raw = String(noteEl.value || '').slice(0, 500);
+      const nextVal = trim ? raw.trim() : raw;
+      if ((currentCard.note || '') !== nextVal) {
+        currentCard.note = nextVal;
+        this.hasPendingNoteSync = true;
+      }
+      if (trim && noteEl.value !== nextVal) {
+        noteEl.value = nextVal;
+      }
+    }
+    if (triggerOnChange && this.hasPendingNoteSync) {
+      this.hasPendingNoteSync = false;
+      if (this.onChange) this.onChange(this.queue, this.currentIndex);
+    } else if (!triggerOnChange) {
+      this.hasPendingNoteSync = false;
+    }
+  }
+
+  scheduleNoteSync(rawValue) {
+    const currentCard = this.queue[this.currentIndex];
+    if (!currentCard) return;
+    const clamped = String(rawValue || '').slice(0, 500);
+    currentCard.note = clamped;
+    this.hasPendingNoteSync = true;
+
+    const statusEl = this.container?.querySelector('#so-note-status');
+    const clearBtn = this.container?.querySelector('#so-note-clear-btn');
+    const noteCard = this.container?.querySelector('.so-note-card');
+    const hasText = clamped.trim().length > 0;
+    if (statusEl) {
+      statusEl.textContent = hasText ? 'Speichert...' : 'Optional';
+      statusEl.className = `so-note-status ${hasText ? 'is-saving' : ''}`;
+    }
+    if (clearBtn) {
+      clearBtn.hidden = !hasText;
+    }
+    if (noteCard) {
+      noteCard.classList.toggle('has-note', hasText);
+    }
+
+    if (this.noteSyncTimer) clearTimeout(this.noteSyncTimer);
+    this.noteSyncTimer = setTimeout(() => {
+      this.noteSyncTimer = null;
+      if (!this.hasPendingNoteSync) return;
+      this.hasPendingNoteSync = false;
+      if (this.onChange) this.onChange(this.queue, this.currentIndex);
+      const liveStatus = this.container?.querySelector('#so-note-status');
+      if (liveStatus) {
+        const savedHasText = (this.queue[this.currentIndex]?.note || '').trim().length > 0;
+        liveStatus.textContent = savedHasText ? 'Gespeichert' : 'Optional';
+        liveStatus.className = `so-note-status ${savedHasText ? 'is-saved' : ''}`;
+      }
+    }, 450);
+  }
+
   loadQueue(items, options = {}) {
     const { index = 0, silent = true } = options || {};
+    const activeEl = document.activeElement;
+    const isTypingNote = activeEl && activeEl.id === 'so-card-note-input';
+    const prevIndex = this.currentIndex;
+    const prevDraftNote = isTypingNote ? activeEl.value : null;
+    const prevSelStart = isTypingNote ? activeEl.selectionStart : null;
+    const prevSelEnd = isTypingNote ? activeEl.selectionEnd : null;
+
     this.queue = Array.isArray(items) ? items : [];
     const safeIndex = Math.max(0, Math.min(Number.isFinite(index) ? index : 0, this.queue.length));
     this.currentIndex = safeIndex;
@@ -416,14 +510,32 @@ export class StreamOverlay {
     this.isEditingBuyIn = false;
     this.isEditingCm = false;
     this.searchTerm = '';
+
+    // Preserve actively edited note if a background sync lands on the same card
+    if (isTypingNote && safeIndex === prevIndex && this.queue[this.currentIndex] && prevDraftNote !== null) {
+      this.queue[this.currentIndex].note = prevDraftNote.slice(0, 500);
+    }
+
     const activeCard = this.queue[this.currentIndex];
     this.currentInputPrice = (activeCard && activeCard.soldPrice != null) ? String(activeCard.soldPrice).replace('.', ',') : '';
     this.render();
+
+    if (isTypingNote && safeIndex === prevIndex) {
+      const nextNoteEl = this.container?.querySelector('#so-card-note-input');
+      if (nextNoteEl) {
+        nextNoteEl.focus();
+        if (typeof prevSelStart === 'number' && typeof prevSelEnd === 'number') {
+          try { nextNoteEl.setSelectionRange(prevSelStart, prevSelEnd); } catch {}
+        }
+      }
+    }
+
     if (!silent && this.onChange) this.onChange(this.queue, this.currentIndex);
   }
 
   jumpToCard(index) {
     if (index < 0 || index >= this.queue.length) return;
+    this.flushNoteInput({ triggerOnChange: false, trim: true });
     this.currentIndex = index;
     this.isListOpen = false;
     this.isEditingBuyIn = false;
@@ -684,6 +796,7 @@ export class StreamOverlay {
 
   nextCard() {
     if (this.isTransitioning) return;
+    this.flushNoteInput({ triggerOnChange: false, trim: true });
     this.isTransitioning = true;
 
     const grid = this.container.querySelector('.so-content-grid');
@@ -717,6 +830,7 @@ export class StreamOverlay {
 
   prevCard() {
     if (this.isTransitioning) return;
+    this.flushNoteInput({ triggerOnChange: false, trim: true });
     this.isTransitioning = true;
 
     const grid = this.container.querySelector('.so-content-grid');
@@ -749,6 +863,7 @@ export class StreamOverlay {
   markAsSold(explicitPrice) {
     if (this.isTransitioning) return;
     if (this.currentIndex >= this.queue.length) return;
+    this.flushNoteInput({ triggerOnChange: false, trim: true });
 
     const currentCard = this.queue[this.currentIndex];
     let finalPrice = 0;
@@ -861,6 +976,7 @@ export class StreamOverlay {
             ${metrics.minWhatnotPrice !== null ? `<span class="so-list-pill is-whatnot" title="Min. Whatnot (${metrics.basis === 'buy_in' ? 'Break-Even EK' : 'Basis CM'})">Min. ${formatEuro(metrics.minWhatnotPrice)}</span>` : ''}
             ${isCurrent ? `<span class="so-list-status-badge current">Aktiv</span>` : ''}
             ${isSold ? `<span class="so-list-status-badge sold">✓ Verkauft ${soldPriceDisplay ? `(${soldPriceDisplay})` : ''}</span>` : ''}
+            ${card.note && card.note.trim() ? `<span class="so-list-pill is-note" title="${escapeNoteHtml(card.note.trim())}">Notiz</span>` : ''}
           </div>
         </div>
         <div class="so-list-right-col">
@@ -1630,14 +1746,42 @@ export class StreamOverlay {
               </div>
             </div>
 
-            <div class="so-card-header-block">
-              <div class="so-card-set-banner">
-                <span class="so-set-icon">📁</span>
-                <span class="so-set-label">Set:</span>
-                <strong class="so-set-name">${setNameDe}</strong>
+            <div class="so-header-and-note-row">
+              <div class="so-card-header-block">
+                <div class="so-card-set-banner">
+                  <span class="so-set-icon">📁</span>
+                  <span class="so-set-label">Set:</span>
+                  <strong class="so-set-name">${setNameDe}</strong>
+                </div>
+                <h1 class="so-card-title"><span class="so-card-lang-prefix">Deutsch:</span> <span class="so-card-name-de">${nameDe}</span></h1>
+                ${nameEn ? `<div class="so-card-subtitle-en">Original: ${nameEn}</div>` : ''}
               </div>
-              <h1 class="so-card-title"><span class="so-card-lang-prefix">Deutsch:</span> <span class="so-card-name-de">${nameDe}</span></h1>
-              ${nameEn ? `<div class="so-card-subtitle-en">Original: ${nameEn}</div>` : ''}
+
+              <div class="so-note-card ${(currentCard.note || '').trim() ? 'has-note' : ''}">
+                <div class="so-note-header">
+                  <label for="so-card-note-input" class="so-note-label">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M12 20h9" />
+                      <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
+                    </svg>
+                    <span>Notiz</span>
+                  </label>
+                  <div class="so-note-header-right">
+                    <span id="so-note-status" class="so-note-status ${(currentCard.note || '').trim() ? 'is-saved' : ''}" aria-live="polite">
+                      ${(currentCard.note || '').trim() ? 'Gespeichert' : 'Optional'}
+                    </span>
+                    <button type="button" id="so-note-clear-btn" class="so-note-clear-btn" title="Notiz löschen" aria-label="Notiz löschen" ${(currentCard.note || '').trim() ? '' : 'hidden'}>✕</button>
+                  </div>
+                </div>
+                <textarea
+                  id="so-card-note-input"
+                  class="so-note-textarea"
+                  rows="3"
+                  maxlength="500"
+                  placeholder="Notiz zu dieser Karte im Stream..."
+                  aria-label="Notiz für diese Karte im Stream"
+                >${escapeNoteHtml(currentCard.note || '')}</textarea>
+              </div>
             </div>
 
             <!-- 3-Column Financial KPI Grid: Buy-In (EK) -> Cardmarket (CM) -> Min. Whatnot -->
@@ -1897,10 +2041,36 @@ export class StreamOverlay {
     const finishStreamBtn = this.container.querySelector('#so-finish-stream-btn');
     if (finishStreamBtn) {
       finishStreamBtn.addEventListener('click', () => {
+        this.flushNoteInput({ triggerOnChange: true, trim: true });
         this.isEditingBuyIn = false;
         this.isEditingCm = false;
         this.currentIndex = this.queue.length;
         this.render();
+      });
+    }
+
+    const noteTextarea = this.container.querySelector('#so-card-note-input');
+    const noteClearBtn = this.container.querySelector('#so-note-clear-btn');
+    if (noteTextarea) {
+      noteTextarea.addEventListener('input', (e) => {
+        this.scheduleNoteSync(e.target.value);
+      });
+      noteTextarea.addEventListener('blur', () => {
+        this.flushNoteInput({ triggerOnChange: true, trim: true });
+        const statusEl = this.container?.querySelector('#so-note-status');
+        const hasText = (this.queue[this.currentIndex]?.note || '').trim().length > 0;
+        if (statusEl) {
+          statusEl.textContent = hasText ? 'Gespeichert' : 'Optional';
+          statusEl.className = `so-note-status ${hasText ? 'is-saved' : ''}`;
+        }
+      });
+    }
+    if (noteClearBtn && noteTextarea) {
+      noteClearBtn.addEventListener('click', () => {
+        noteTextarea.value = '';
+        this.scheduleNoteSync('');
+        this.flushNoteInput({ triggerOnChange: true, trim: true });
+        noteTextarea.focus();
       });
     }
 

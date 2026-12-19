@@ -8165,6 +8165,7 @@ function sanitizeStreamQueueItem(item) {
     isSold: Boolean(item.isSold),
     soldPrice: item.soldPrice ?? null,
     soldAt: item.soldAt || null,
+    note: typeof item.note === 'string' ? item.note.slice(0, 500) : '',
     cardDetails: compactCardDetails,
     ...(compactWhatnot ? { whatnot: compactWhatnot } : {})
   };
@@ -9030,6 +9031,7 @@ function openCsvHistoryDetailModal(entryId, options = {}) {
     let buyInCount = 0;
     let assignedCount = 0;
     let staleCount = 0;
+    let notesCount = 0;
     let soldWithEkCount = 0;
     let totalProfit = 0;
 
@@ -9039,6 +9041,7 @@ function openCsvHistoryDetailModal(entryId, options = {}) {
       if (!hasType) untypedCount++;
       else assignedCount++;
       if (hasEk) buyInCount++;
+      if (c.note && String(c.note).trim().length > 0) notesCount++;
 
       const info = resolveCardNeededInfo(c);
       if (info.isStale) staleCount++;
@@ -9053,6 +9056,7 @@ function openCsvHistoryDetailModal(entryId, options = {}) {
       buyInCount,
       assignedCount,
       staleCount,
+      notesCount,
       soldWithEkCount,
       totalProfit: Math.round(totalProfit * 100) / 100,
     };
@@ -9296,6 +9300,10 @@ function openCsvHistoryDetailModal(entryId, options = {}) {
               <span>Mit EK</span>
               <span class="bulk-filter-count" id="csv-detail-filter-buyin-count">${initialAssignStats.buyInCount}</span>
             </button>
+            <button type="button" class="bulk-filter-pill" data-detail-filter="note" aria-pressed="false" id="csv-detail-filter-note-pill" ${initialAssignStats.notesCount === 0 ? 'hidden' : ''}>
+              <span>Mit Notiz</span>
+              <span class="bulk-filter-count" id="csv-detail-filter-note-count">${initialAssignStats.notesCount}</span>
+            </button>
           </div>
 
           <div class="csv-detail-search-sort">
@@ -9418,6 +9426,11 @@ function openCsvHistoryDetailModal(entryId, options = {}) {
     if (buyInBadge) buyInBadge.textContent = String(stats.buyInCount);
     if (buyInPill) buyInPill.hidden = stats.buyInCount === 0;
 
+    const notePill = dialog.querySelector('#csv-detail-filter-note-pill');
+    const noteBadge = dialog.querySelector('#csv-detail-filter-note-count');
+    if (noteBadge) noteBadge.textContent = String(stats.notesCount);
+    if (notePill) notePill.hidden = stats.notesCount === 0;
+
     if (recalcBtn) {
       recalcBtn.hidden = stats.staleCount === 0;
       recalcBtn.textContent = `Neu berechnen (${stats.staleCount})`;
@@ -9483,6 +9496,7 @@ function openCsvHistoryDetailModal(entryId, options = {}) {
       if (modalFilter === 'down' && vote !== 'down') return false;
       if (modalFilter === 'manual' && !(card.priceSource === 'manual' && (card.cmPrice ?? card.price) !== null)) return false;
       if (modalFilter === 'buyin' && card.buyInPrice === null) return false;
+      if (modalFilter === 'note' && !(card.note && String(card.note).trim().length > 0)) return false;
 
       if (!q) return true;
       const hay = [
@@ -9495,6 +9509,7 @@ function openCsvHistoryDetailModal(entryId, options = {}) {
         card.filterInfo,
         card.format,
         card.cardTypeName,
+        card.note,
         String(card.idx),
       ]
         .join(' ')
@@ -9600,6 +9615,11 @@ function openCsvHistoryDetailModal(entryId, options = {}) {
                         ? `<span class="csv-detail-ek-pill">EK ${escapeHtmlText(formatBulkEuro(occ.buyInPrice))}</span>`
                         : ''
                     }
+                    ${
+                      occ.note && occ.note.trim()
+                        ? `<span class="csv-detail-note-timeline-pill" title="${escapeHtmlText(occ.note.trim())}">Notiz</span>`
+                        : ''
+                    }
                   </div>
                 </div>
               `;
@@ -9646,6 +9666,26 @@ function openCsvHistoryDetailModal(entryId, options = {}) {
                     <span class="csv-detail-meta-pill">${escapeHtmlText(card.language)}</span>
                     ${card.quantity > 1 ? `<span class="csv-detail-meta-pill is-qty">${card.quantity}×</span>` : ''}
                   </div>
+                  ${
+                    card.note && card.note.trim()
+                      ? `
+                        <button
+                          type="button"
+                          class="csv-detail-note-chip"
+                          data-open-note-idx="${renderIdx}"
+                          title="Notiz anzeigen oder bearbeiten"
+                          aria-label="Notiz zu ${escapeHtmlText(card.name)} anzeigen"
+                        >
+                          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M12 20h9" />
+                            <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
+                          </svg>
+                          <span class="csv-detail-note-chip-label">Notiz</span>
+                          <span class="csv-detail-note-chip-preview">${escapeHtmlText(card.note.trim())}</span>
+                        </button>
+                      `
+                      : ''
+                  }
                 </div>
               </div>
             </th>
@@ -9888,7 +9928,98 @@ function openCsvHistoryDetailModal(entryId, options = {}) {
     }
   });
 
+  function openCardNoteModal(card) {
+    if (!card) return;
+    document.querySelectorAll('dialog.csv-note-dialog').forEach((el) => {
+      try { el.close(); } catch {}
+      el.remove();
+    });
+
+    const noteDialog = document.createElement('dialog');
+    noteDialog.className = 'csv-note-dialog';
+    noteDialog.setAttribute('closedby', 'any');
+    noteDialog.setAttribute('aria-labelledby', 'csv-note-dialog-title');
+
+    const subtitleParts = [card.code, card.set].filter(Boolean).join(' · ');
+
+    noteDialog.innerHTML = `
+      <div class="csv-note-dialog-shell">
+        <header class="csv-note-dialog-header">
+          <div class="csv-note-dialog-title-wrap">
+            <div class="csv-note-dialog-eyebrow">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 20h9" />
+                <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
+              </svg>
+              <span>Stream-Notiz</span>
+            </div>
+            <h1 id="csv-note-dialog-title" class="csv-note-dialog-title">${escapeHtmlText(card.name)}</h1>
+            ${subtitleParts ? `<p class="csv-note-dialog-sub">${escapeHtmlText(subtitleParts)}</p>` : ''}
+          </div>
+          <button type="button" class="csv-detail-close-btn" id="btn-csv-note-close-top" aria-label="Notiz schließen">
+            <svg width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+            </svg>
+          </button>
+        </header>
+
+        <form class="csv-note-dialog-form" id="csv-note-dialog-form">
+          <label for="csv-note-dialog-textarea" class="sr-only">Notiz zu ${escapeHtmlText(card.name)}</label>
+          <textarea
+            id="csv-note-dialog-textarea"
+            class="csv-note-dialog-textarea"
+            rows="6"
+            maxlength="500"
+            placeholder="Notiz eingeben..."
+            autofocus
+          >${escapeHtmlText(card.note || '')}</textarea>
+          <footer class="csv-note-dialog-footer">
+            <span class="csv-note-dialog-meta">Stream: ${escapeHtmlText(currentEntry.displayName)}</span>
+            <div class="csv-note-dialog-actions">
+              <button type="button" class="shadcn-btn shadcn-btn-secondary csv-mini-btn" id="btn-csv-note-close">Schließen</button>
+              <button type="submit" class="shadcn-btn shadcn-btn-primary csv-mini-btn">Speichern</button>
+            </div>
+          </footer>
+        </form>
+      </div>
+    `;
+
+    document.body.appendChild(noteDialog);
+    attachDialogLightDismissFallback(noteDialog);
+
+    noteDialog.querySelector('#btn-csv-note-close-top')?.addEventListener('click', () => noteDialog.close());
+    noteDialog.querySelector('#btn-csv-note-close')?.addEventListener('click', () => noteDialog.close());
+    noteDialog.querySelector('#csv-note-dialog-form')?.addEventListener('submit', (ev) => {
+      ev.preventDefault();
+      const ta = noteDialog.querySelector('#csv-note-dialog-textarea');
+      const nextNote = String(ta?.value || '').trim().slice(0, 500);
+      card.note = nextNote;
+      persistCardsSnapshot();
+      syncAssignmentStatsUi();
+      renderDetailTable({ preserveScroll: true });
+      noteDialog.close();
+      showToast(nextNote ? 'Notiz aktualisiert.' : 'Notiz entfernt.');
+    });
+
+    noteDialog.addEventListener('close', () => {
+      noteDialog.returnValue = '';
+      noteDialog.remove();
+    });
+
+    noteDialog.showModal();
+  }
+
   tableHost?.addEventListener('click', (e) => {
+    const openNoteBtn = e.target.closest('[data-open-note-idx]');
+    if (openNoteBtn) {
+      const idx = parseInt(openNoteBtn.getAttribute('data-open-note-idx') || '-1', 10);
+      const card = visibleCardByIndex[idx];
+      if (card) {
+        openCardNoteModal(card);
+      }
+      return;
+    }
+
     const openTypesBtn = e.target.closest('[data-open-card-types]');
     if (openTypesBtn) {
       dialog.close();
