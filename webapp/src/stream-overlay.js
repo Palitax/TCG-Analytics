@@ -208,9 +208,26 @@ export class StreamOverlay {
     this.onOpenExternalCm = options.onOpenExternalCm || null;
     this.getCardVote = typeof options.getCardVote === 'function' ? options.getCardVote : null;
     this.onRateCard = typeof options.onRateCard === 'function' ? options.onRateCard : null;
+    this.onSaveStreamToHistory = typeof options.onSaveStreamToHistory === 'function' ? options.onSaveStreamToHistory : null;
+    this.onOpenSavedHistoryEntry = typeof options.onOpenSavedHistoryEntry === 'function' ? options.onOpenSavedHistoryEntry : null;
+    this.savedStreamEntryId = null;
+    this.savedStreamAt = null;
+    this.streamSaveTitle = '';
+    this.streamSaveDate = '';
     this.keyListener = null;
 
     this.bindKeyboardShortcuts();
+  }
+
+  getDefaultStreamSaveMeta() {
+    const now = new Date();
+    const yyyy = now.getFullYear();
+    const mm = String(now.getMonth() + 1).padStart(2, '0');
+    const dd = String(now.getDate()).padStart(2, '0');
+    return {
+      dateIso: `${yyyy}-${mm}-${dd}`,
+      title: `Stream ${dd}.${mm}.${yyyy}`,
+    };
   }
 
   resolveVoteForCard(card) {
@@ -1250,6 +1267,13 @@ export class StreamOverlay {
     if (this.currentIndex >= totalCards) {
       const profitSign = stats.totalProfitWithBuyIn >= 0 ? '+' : '−';
       const profitColor = stats.totalProfitWithBuyIn >= 0 ? '#4ade80' : '#f87171';
+      const defaults = this.getDefaultStreamSaveMeta();
+      const currentTitleVal = this.streamSaveTitle || defaults.title;
+      const currentDateVal = this.streamSaveDate || defaults.dateIso;
+      const savedTimeStr = this.savedStreamAt
+        ? new Date(this.savedStreamAt).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })
+        : '';
+
       this.container.innerHTML = `
         <div class="stream-overlay-finished glass-panel">
           <div class="finished-badge" style="display: inline-flex; align-items: center; gap: 8px;">
@@ -1287,21 +1311,122 @@ export class StreamOverlay {
               </div>
             ` : ''}
           </div>
+
+          ${this.onSaveStreamToHistory ? `
+            <div class="so-finish-save-card">
+              <div class="so-finish-save-header">
+                <div>
+                  <h2 class="so-finish-save-title">Stream &amp; CSV im Verlauf sichern</h2>
+                  <p class="so-finish-save-desc">
+                    Speichert alle ${stats.totalCards} Karten inkl. Verkaufspreis, Cardmarket-Preis &amp; EK dauerhaft im CSV-Verlauf – dort kannst du sie jederzeit prüfen und nachträglich bewerten.
+                  </p>
+                </div>
+                ${this.savedStreamEntryId ? `
+                  <span class="so-finish-saved-pill">
+                    <svg width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24">
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
+                    </svg>
+                    Gespeichert (${savedTimeStr})
+                  </span>
+                ` : ''}
+              </div>
+              <div class="so-finish-save-fields">
+                <label class="so-finish-field">
+                  <span>Stream-Name</span>
+                  <input type="text" id="so-finish-stream-name" class="so-finish-input" value="${currentTitleVal.replace(/"/g, '&quot;')}" placeholder="z. B. Whatnot Stream Freitag" />
+                </label>
+                <label class="so-finish-field is-date">
+                  <span>Stream-Datum</span>
+                  <input type="date" id="so-finish-stream-date" class="so-finish-input" value="${currentDateVal}" min="2000-01-01" max="2099-12-31" />
+                </label>
+              </div>
+              <div class="so-finish-save-actions">
+                <button type="button" class="btn btn-primary btn-lg" id="so-save-history-btn">
+                  <svg style="width: 16px; height: 16px;" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M8 7H5a2 2 0 00-2 2v9a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-3m-1 4l-3 3m0 0l-3-3m3 3V4" />
+                  </svg>
+                  ${this.savedStreamEntryId ? 'Im CSV-Verlauf aktualisieren' : 'Stream im CSV-Verlauf speichern'}
+                </button>
+                <button type="button" class="btn btn-secondary btn-lg" id="so-download-stream-csv-btn">
+                  <svg style="width: 16px; height: 16px;" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+                  </svg>
+                  Speichern &amp; CSV laden
+                </button>
+                ${this.savedStreamEntryId && this.onOpenSavedHistoryEntry ? `
+                  <button type="button" class="btn btn-secondary btn-lg so-finish-open-verlauf-btn" id="so-open-saved-history-btn">
+                    Im CSV-Verlauf öffnen &amp; bewerten →
+                  </button>
+                ` : ''}
+              </div>
+            </div>
+          ` : ''}
+
           <div style="display: flex; gap: 12px; margin-top: 1rem; flex-wrap: wrap; justify-content: center;">
-            <button class="btn btn-primary btn-lg" id="so-restart-btn">
+            <button class="btn btn-secondary btn-lg" id="so-finish-list-btn">
+              📋 Karten-Liste ansehen
+            </button>
+            <button class="btn btn-secondary btn-lg" id="so-restart-btn">
               <svg style="width: 16px; height: 16px;" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
               </svg>
               Session neu starten
-            </button>
-            <button class="btn btn-secondary btn-lg" id="so-finish-list-btn">
-              📋 Karten-Liste ansehen
             </button>
           </div>
         </div>
         ${this.isListOpen ? this.renderListDrawerHtml(totalCards, stats) : ''}
         ${this.renderFeesDialogHtml(null)}
       `;
+
+      const nameInp = this.container.querySelector('#so-finish-stream-name');
+      const dateInp = this.container.querySelector('#so-finish-stream-date');
+      if (nameInp) {
+        nameInp.addEventListener('input', (e) => {
+          this.streamSaveTitle = e.target.value;
+        });
+      }
+      if (dateInp) {
+        dateInp.addEventListener('change', (e) => {
+          this.streamSaveDate = e.target.value;
+        });
+      }
+
+      const triggerSave = (downloadFile = false) => {
+        if (!this.onSaveStreamToHistory) return;
+        const chosenTitle = (nameInp?.value || this.streamSaveTitle || defaults.title).trim();
+        const chosenDate = (dateInp?.value || this.streamSaveDate || defaults.dateIso).trim();
+        this.streamSaveTitle = chosenTitle;
+        this.streamSaveDate = chosenDate;
+        const saved = this.onSaveStreamToHistory({
+          queue: this.queue,
+          displayName: chosenTitle,
+          customDate: chosenDate,
+          existingEntryId: this.savedStreamEntryId,
+          downloadCsv: downloadFile,
+        });
+        if (saved?.id) {
+          this.savedStreamEntryId = saved.id;
+          this.savedStreamAt = Date.now();
+          this.render();
+        }
+      };
+
+      const saveHistoryBtn = this.container.querySelector('#so-save-history-btn');
+      if (saveHistoryBtn) {
+        saveHistoryBtn.addEventListener('click', () => triggerSave(false));
+      }
+
+      const downloadCsvBtn = this.container.querySelector('#so-download-stream-csv-btn');
+      if (downloadCsvBtn) {
+        downloadCsvBtn.addEventListener('click', () => triggerSave(true));
+      }
+
+      const openSavedBtn = this.container.querySelector('#so-open-saved-history-btn');
+      if (openSavedBtn && this.onOpenSavedHistoryEntry && this.savedStreamEntryId) {
+        openSavedBtn.addEventListener('click', () => {
+          this.onOpenSavedHistoryEntry(this.savedStreamEntryId);
+        });
+      }
 
       const restartBtn = this.container.querySelector('#so-restart-btn');
       if (restartBtn) {
@@ -1430,6 +1555,14 @@ export class StreamOverlay {
             <button type="button" class="so-btn-list-trigger" id="so-list-trigger-btn" title="Karten-Liste öffnen (Taste L)">
               <span>📋</span> Liste (${totalCards})
             </button>
+            ${this.onSaveStreamToHistory ? `
+              <button type="button" class="so-btn-list-trigger so-btn-finish-trigger" id="so-finish-stream-btn" title="Stream abschließen & komplett im CSV-Verlauf speichern">
+                <svg width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
+                </svg>
+                <span>Abschließen</span>
+              </button>
+            ` : ''}
             <button type="button" class="so-btn-fs-trigger" id="so-fs-trigger-btn" title="Vollbild Modus für iPad (Taste F)">
               ${this.isFullscreen ? '↙ Beenden' : '⛶ Vollbild'}
             </button>
@@ -1759,6 +1892,16 @@ export class StreamOverlay {
     const listBtn = this.container.querySelector('#so-list-trigger-btn');
     if (listBtn) {
       listBtn.addEventListener('click', () => this.toggleListModal());
+    }
+
+    const finishStreamBtn = this.container.querySelector('#so-finish-stream-btn');
+    if (finishStreamBtn) {
+      finishStreamBtn.addEventListener('click', () => {
+        this.isEditingBuyIn = false;
+        this.isEditingCm = false;
+        this.currentIndex = this.queue.length;
+        this.render();
+      });
     }
 
     const fsBtn = this.container.querySelector('#so-fs-trigger-btn');

@@ -169,8 +169,11 @@ function sanitizeCardSnapshot(raw, fallbackIdx = 1) {
   const quantity = Number.isFinite(qtyRaw) && qtyRaw > 0 ? qtyRaw : 1;
 
   const price = sanitizePriceNum(raw.price ?? raw.lastPrice);
+  const cmPriceRaw = sanitizePriceNum(raw.cmPrice ?? raw.cardmarketPrice);
+  const cmPrice = cmPriceRaw !== null ? cmPriceRaw : price;
   const csvPrice = sanitizePriceNum(raw.csvPrice ?? raw.rawPrice);
   const buyInPrice = sanitizePriceNum(raw.buyInPrice ?? raw.buy_in_price);
+  const neededPrice = sanitizePriceNum(raw.neededPrice ?? raw.needed_price);
   const soldPrice = sanitizePriceNum(raw.soldPrice);
   const isSold = Boolean(raw.isSold || soldPrice !== null);
   const format = String(raw.format ?? raw.verkaufsformat ?? '').trim().slice(0, 40);
@@ -182,6 +185,8 @@ function sanitizeCardSnapshot(raw, fallbackIdx = 1) {
     price !== null
   );
   const imageUrl = sanitizeImageUrl(raw.imageUrl);
+  const rawCmUrl = String(raw.cmUrl ?? raw.cardmarketUrl ?? raw.cardDetails?.cardmarket_url ?? '').trim();
+  const cmUrl = rawCmUrl && !rawCmUrl.includes('/Manual/') ? rawCmUrl.slice(0, 320) : '';
 
   return {
     idx,
@@ -194,14 +199,17 @@ function sanitizeCardSnapshot(raw, fallbackIdx = 1) {
     language,
     quantity,
     price,
+    cmPrice,
     priceSource,
     csvPrice,
     buyInPrice,
+    neededPrice,
     soldPrice,
     isSold,
     format,
     filterInfo,
     imageUrl,
+    cmUrl,
   };
 }
 
@@ -218,16 +226,21 @@ function compactCardForStorage(card, { stripImage = false } = {}) {
   if (card.language && card.language !== 'EN') out.language = card.language;
   if (card.quantity && card.quantity !== 1) out.quantity = card.quantity;
   if (card.price !== null && card.price !== undefined) out.price = card.price;
+  if (card.cmPrice !== null && card.cmPrice !== undefined && card.cmPrice !== card.price) {
+    out.cmPrice = card.cmPrice;
+  }
   if (card.priceSource) out.priceSource = card.priceSource;
   if (card.csvPrice !== null && card.csvPrice !== undefined && card.csvPrice !== card.price) {
     out.csvPrice = card.csvPrice;
   }
   if (card.buyInPrice !== null && card.buyInPrice !== undefined) out.buyInPrice = card.buyInPrice;
+  if (card.neededPrice !== null && card.neededPrice !== undefined) out.neededPrice = card.neededPrice;
   if (card.soldPrice !== null && card.soldPrice !== undefined) out.soldPrice = card.soldPrice;
   if (card.isSold) out.isSold = true;
   if (card.format) out.format = card.format;
   if (card.filterInfo) out.filterInfo = card.filterInfo;
   if (!stripImage && card.imageUrl) out.imageUrl = card.imageUrl;
+  if (card.cmUrl) out.cmUrl = card.cmUrl;
   return out;
 }
 
@@ -272,14 +285,17 @@ export function buildCardSnapshots(items) {
           language: item.rawLanguage || 'EN',
           quantity: item.quantity ?? item.whatnot?.menge ?? 1,
           price: effectivePrice,
+          cmPrice: lastPriceNum !== null ? lastPriceNum : effectivePrice,
           priceSource,
           csvPrice: rawCsvPrice,
           buyInPrice: buyInNum,
+          neededPrice: sanitizePriceNum(item.neededPrice),
           soldPrice: sanitizePriceNum(item.soldPrice),
           isSold: Boolean(item.isSold),
           format: item.whatnot?.verkaufsformat || '',
           filterInfo: item.filterInfo || '',
           imageUrl: item.imageUrl || item.cardDetails?.image_url || null,
+          cmUrl: item.cardmarketUrl || item.cardDetails?.cardmarket_url || '',
         },
         i + 1
       );
@@ -307,6 +323,8 @@ export function parseCardsFromCsvContent(csvContent) {
           rawRow['last_price'] ??
           rawRow['Last Price (€)'] ??
           rawRow['last_price_eur'] ??
+          rawRow['cardmarket'] ??
+          rawRow['Cardmarket (€)'] ??
           '';
         const whatnotPriceRaw =
           rawRow['preis'] ??
@@ -319,10 +337,12 @@ export function parseCardsFromCsvContent(csvContent) {
         const csvPrice = sanitizePriceNum(whatnotPriceRaw);
         const effectivePrice = enrichedPrice !== null ? enrichedPrice : csvPrice;
 
-        const filterInfo = String(rawRow['filter_info'] || rawRow['Filter Info'] || '').trim();
+        const filterInfo = String(
+          rawRow['filter_info'] || rawRow['Filter Info'] || rawRow['preis_quelle'] || rawRow['Preis-Quelle'] || ''
+        ).trim();
         const lastCheck = String(rawRow['last_check'] || rawRow['Last Check'] || '').trim();
-        const setFromRow = String(rawRow['set_name'] || rawRow['Set Name'] || '').trim();
-        const origIdxRaw = rawRow['original_csv'] ?? rawRow['pipeline'] ?? '';
+        const setFromRow = String(rawRow['set_name'] || rawRow['Set Name'] || rawRow['set'] || rawRow['Set'] || '').trim();
+        const origIdxRaw = rawRow['original_csv'] ?? rawRow['pipeline'] ?? rawRow['#'] ?? '';
         const parsedIdx = parseInt(origIdxRaw, 10);
 
         let priceSource = '';
@@ -337,13 +357,16 @@ export function parseCardsFromCsvContent(csvContent) {
           }
         }
 
-        const soldRaw = rawRow['sold_price'] ?? rawRow['verkauft_preis'] ?? '';
+        const soldRaw = rawRow['sold_price'] ?? rawRow['verkauft_preis'] ?? rawRow['verkauft'] ?? rawRow['Verkauft (€)'] ?? '';
         const soldPrice = sanitizePriceNum(soldRaw);
+        const neededRaw = rawRow['needed_price'] ?? rawRow['benoetigt'] ?? rawRow['Benötigt (€)'] ?? '';
+        const neededPrice = sanitizePriceNum(neededRaw);
+        const statusStr = String(rawRow['status'] || rawRow['Status'] || '').toLowerCase();
 
         return sanitizeCardSnapshot(
           {
             idx: Number.isFinite(parsedIdx) && parsedIdx > 0 ? parsedIdx : i + 1,
-            code: norm.detectedCode || norm.rawCode || rawRow['card_code'] || rawRow['card_number'] || '',
+            code: norm.detectedCode || norm.rawCode || rawRow['card_code'] || rawRow['card_number'] || rawRow['code'] || '',
             name: norm.nameDe || norm.detectedName || norm.rawName || rawRow['name'] || rawRow['titel'] || '',
             nameEn: norm.nameEn || norm.detectedName || '',
             set: setFromRow || norm.setNameDe || norm.rawSet || '',
@@ -352,11 +375,13 @@ export function parseCardsFromCsvContent(csvContent) {
             language: norm.rawLanguage || 'EN',
             quantity: norm.quantity || 1,
             price: effectivePrice,
+            cmPrice: effectivePrice,
             priceSource,
             csvPrice,
             buyInPrice: norm.buyInPrice ?? null,
+            neededPrice,
             soldPrice,
-            isSold: soldPrice !== null,
+            isSold: soldPrice !== null || statusStr === 'verkauft' || statusStr === 'sold',
             format: norm.whatnot?.verkaufsformat || '',
             filterInfo,
             imageUrl: norm.imageUrl || null,
@@ -551,6 +576,7 @@ export function buildAllCardHistoryIndex(entries = memoryEntries) {
           set: c.set || '',
           tcg: c.tcg || 'Pokemon',
           imageUrl: c.imageUrl || null,
+          cmUrl: c.cmUrl || '',
           latestTs: entryTs,
           latestIsoDate: effectiveIsoDate,
           occurrences: [],
@@ -561,6 +587,7 @@ export function buildAllCardHistoryIndex(entries = memoryEntries) {
         if (!bucket.set && c.set) bucket.set = c.set;
         if (!bucket.nameEn && c.nameEn) bucket.nameEn = c.nameEn;
         if (!bucket.imageUrl && c.imageUrl) bucket.imageUrl = c.imageUrl;
+        if (!bucket.cmUrl && c.cmUrl) bucket.cmUrl = c.cmUrl;
         if (entryTs > bucket.latestTs) {
           bucket.latestTs = entryTs;
           bucket.latestIsoDate = effectiveIsoDate;
@@ -628,8 +655,20 @@ function sanitizeCsvEntry(raw) {
   const fileName = String(raw.fileName || 'export.csv').trim();
   const fallbackDisplay = fileName.replace(/\.csv$/i, '') || fileName;
   const displayName = String(raw.displayName || fallbackDisplay).trim() || fallbackDisplay;
-  const actionType = raw.actionType === 'upload' ? 'upload' : 'download';
-  const sourceType = String(raw.sourceType || (actionType === 'upload' ? 'Bulk Scan Upload' : 'CSV Export')).trim();
+  const actionType =
+    raw.actionType === 'stream'
+      ? 'stream'
+      : raw.actionType === 'upload'
+        ? 'upload'
+        : 'download';
+  const sourceType = String(
+    raw.sourceType ||
+      (actionType === 'stream'
+        ? 'Stream-Abschluss'
+        : actionType === 'upload'
+          ? 'Bulk Scan Upload'
+          : 'CSV Export')
+  ).trim();
   const cards = Array.isArray(raw.cards)
     ? raw.cards
         .slice(0, MAX_CARDS_PER_ENTRY)
@@ -1056,15 +1095,28 @@ export function recordCsvHistoryEntry(userId, entryData) {
       ? buildCardSnapshots(entryData.items)
       : null;
 
+  const actionType =
+    entryData.actionType === 'stream'
+      ? 'stream'
+      : entryData.actionType === 'upload'
+        ? 'upload'
+        : 'download';
+
   const entry = sanitizeCsvEntry({
     id,
     displayName: entryData.displayName || String(entryData.fileName || 'CSV').replace(/\.csv$/i, ''),
     fileName: entryData.fileName || `export_${Date.now()}.csv`,
-    actionType: entryData.actionType === 'upload' ? 'upload' : 'download',
-    sourceType: entryData.sourceType || (entryData.actionType === 'upload' ? 'Bulk Scan Upload' : 'CSV Export'),
+    actionType,
+    sourceType:
+      entryData.sourceType ||
+      (actionType === 'stream'
+        ? 'Stream-Abschluss'
+        : actionType === 'upload'
+          ? 'Bulk Scan Upload'
+          : 'CSV Export'),
     cardCount: entryData.cardCount ?? (cardsSnapshot ? cardsSnapshot.length : 0),
-    uploadedAt: entryData.uploadedAt || (entryData.actionType === 'upload' ? nowIso : null),
-    downloadedAt: entryData.downloadedAt || (entryData.actionType === 'download' ? nowIso : null),
+    uploadedAt: entryData.uploadedAt || (actionType === 'upload' ? nowIso : null),
+    downloadedAt: entryData.downloadedAt || (actionType === 'download' || actionType === 'stream' ? nowIso : null),
     customDate: entryData.customDate || '',
     createdAt: nowIso,
     updatedAt: nowIso,
@@ -1110,13 +1162,22 @@ export function updateCsvHistoryEntry(userId, entryId, patch = {}) {
     nextCards = cleaned.length > 0 ? cleaned : existing.cards;
   }
 
+  const nextCsvContent =
+    patch.csvContent !== undefined
+      ? typeof patch.csvContent === 'string' && patch.csvContent.length > 0 && patch.csvContent.length <= MAX_LOCAL_CSV_CHARS
+        ? patch.csvContent
+        : existing.csvContent
+      : existing.csvContent;
+
   const updated = {
     ...existing,
     displayName: nextDisplayName,
     customDate: nextCustomDate,
+    csvContent: nextCsvContent,
     cards: nextCards,
     cardCount: nextCards && nextCards.length > 0 ? nextCards.length : existing.cardCount,
-    hasCards: Boolean((nextCards && nextCards.length > 0) || existing.csvContent),
+    hasContent: Boolean(nextCsvContent),
+    hasCards: Boolean((nextCards && nextCards.length > 0) || nextCsvContent),
     updatedAt: new Date().toISOString(),
   };
 
@@ -1138,6 +1199,142 @@ export function updateCsvHistoryEntryCards(userId, entryId, items) {
   const snapshots = buildCardSnapshots(items);
   if (snapshots.length === 0) return null;
   return updateCsvHistoryEntry(userId, entryId, { cards: snapshots });
+}
+
+function escapeSemicolonCsvCell(val) {
+  const str = String(val ?? '');
+  if (str.includes(';') || str.includes('"') || str.includes('\n') || str.includes('\r')) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+function formatCsvDecimal(val) {
+  if (val === null || val === undefined || !Number.isFinite(Number(val))) return '';
+  return Number(val).toFixed(2).replace('.', ',');
+}
+
+/**
+ * Generates a full UTF-8 BOM semicolon CSV containing every card's stream result:
+ * Sold Price, Needed Price (placeholder), Cardmarket Price, EK, Price Source, Status & Rating.
+ */
+export function buildStreamSummaryCsv(items, getVoteFn = null) {
+  const snapshots = Array.isArray(items) && items.length > 0 && items[0]?.idx !== undefined && items[0]?.cmPrice !== undefined
+    ? items
+    : buildCardSnapshots(items || []);
+  if (snapshots.length === 0) return null;
+
+  const headers = [
+    '#',
+    'Code',
+    'Name',
+    'Set',
+    'Zustand',
+    'Sprache',
+    'Menge',
+    'Verkauft (€)',
+    'Benötigt (€)',
+    'Cardmarket (€)',
+    'EK (€)',
+    'Preis-Quelle',
+    'Status',
+    'Bewertung',
+  ];
+
+  const rows = snapshots.map((card, i) => {
+    const rawItem = Array.isArray(items) ? items[i] : null;
+    const vote = typeof getVoteFn === 'function' ? getVoteFn(rawItem || card) : null;
+    const voteLabel = vote === 'up' ? 'Gut' : vote === 'down' ? 'Schlecht' : '';
+    const sourceLabel =
+      card.priceSource === 'manual'
+        ? 'Manuell'
+        : card.priceSource === 'cm'
+          ? 'Cardmarket'
+          : card.priceSource === 'csv'
+            ? 'CSV'
+            : '';
+    const statusLabel = card.isSold || card.soldPrice !== null ? 'Verkauft' : 'Offen';
+
+    return [
+      card.idx,
+      card.code || '',
+      card.name || '',
+      card.set || '',
+      card.condition || 'NM',
+      card.language || 'EN',
+      card.quantity || 1,
+      formatCsvDecimal(card.soldPrice),
+      formatCsvDecimal(card.neededPrice),
+      formatCsvDecimal(card.cmPrice ?? card.price),
+      formatCsvDecimal(card.buyInPrice),
+      sourceLabel,
+      statusLabel,
+      voteLabel,
+    ]
+      .map(escapeSemicolonCsvCell)
+      .join(';');
+  });
+
+  return '\uFEFF' + [headers.map(escapeSemicolonCsvCell).join(';'), ...rows].join('\r\n');
+}
+
+/**
+ * Saves (or updates) a completed Stream session into CSV History with full CSV file + per-card snapshots
+ * (sold price, Cardmarket price, EK, needed price placeholder).
+ */
+export function saveCompletedStreamToCsvHistory(
+  userId,
+  { items = [], displayName = '', customDate = '', existingEntryId = null, getVote = null } = {}
+) {
+  if (!Array.isArray(items) || items.length === 0) return null;
+
+  const now = new Date();
+  const yyyy = now.getFullYear();
+  const mm = String(now.getMonth() + 1).padStart(2, '0');
+  const dd = String(now.getDate()).padStart(2, '0');
+  const todayIsoDate = `${yyyy}-${mm}-${dd}`;
+  const effectiveCustomDate =
+    typeof customDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(customDate.trim())
+      ? customDate.trim()
+      : todayIsoDate;
+
+  const fallbackTitle = `Stream ${dd}.${mm}.${yyyy}`;
+  const cleanTitle = String(displayName || '').trim() || fallbackTitle;
+  const slug = cleanTitle
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_|_$/g, '')
+    .slice(0, 48) || `stream_${yyyy}${mm}${dd}`;
+  const fileName = `${slug}_${yyyy}${mm}${dd}.csv`;
+
+  const cardsSnapshot = buildCardSnapshots(items);
+  const csvContent = buildStreamSummaryCsv(items, getVote);
+
+  if (existingEntryId && memoryEntries.some((e) => e.id === existingEntryId)) {
+    return updateCsvHistoryEntry(userId, existingEntryId, {
+      displayName: cleanTitle,
+      customDate: effectiveCustomDate,
+      csvContent,
+      cards: cardsSnapshot,
+    });
+  }
+
+  const previewCards = cardsSnapshot.slice(0, 5).map((c) => c.name || c.code).filter(Boolean);
+  return recordCsvHistoryEntry(userId, {
+    displayName: cleanTitle,
+    fileName,
+    actionType: 'stream',
+    sourceType: 'Stream-Abschluss',
+    cardCount: cardsSnapshot.length,
+    uploadedAt: null,
+    downloadedAt: now.toISOString(),
+    customDate: effectiveCustomDate,
+    previewCards,
+    csvContent,
+    cards: cardsSnapshot,
+  });
 }
 
 export function deleteCsvHistoryEntry(userId, entryId) {

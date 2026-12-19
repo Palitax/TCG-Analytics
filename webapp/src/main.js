@@ -20,6 +20,7 @@ import {
   recordCsvHistoryEntry,
   updateCsvHistoryEntry,
   updateCsvHistoryEntryCards,
+  saveCompletedStreamToCsvHistory,
   deleteCsvHistoryEntry,
   downloadCsvHistoryEntry,
   clearCsvHistoryMemory,
@@ -8767,9 +8768,71 @@ function openCsvDetailImageLightbox(imgSrc, title = 'Kartenbild') {
   imgDialog.showModal();
 }
 
+function toRatingCardFromSnapshot(card) {
+  if (!card || typeof card !== 'object') return null;
+  return {
+    id: normalizeCardHistoryKey(card) || card.code || card.name,
+    nameDe: card.name || 'Karte',
+    nameEn: card.nameEn || card.name || '',
+    rawName: card.name || '',
+    detectedName: card.nameEn || card.name || '',
+    detectedCode: card.code || '',
+    rawCode: card.code || '',
+    setNameDe: card.set || '',
+    rawSet: card.set || '',
+    tcg: card.tcg || 'Pokemon',
+    rawLanguage: card.language || 'EN',
+    rawCondition: card.condition || 'NM',
+    imageUrl: card.imageUrl || null,
+    cardmarketUrl: card.cmUrl || null,
+    lastPrice: card.cmPrice ?? card.price ?? null,
+  };
+}
+
+function renderCsvInlineVoteGroupHtml(card, rowAttrName, rowAttrValue) {
+  const ratingCard = toRatingCardFromSnapshot(card);
+  const currentVote = ratingCard ? getCardVote(ratingCard) : null;
+  const cardLabel = escapeHtmlText(card?.name || 'Karte');
+  return `
+    <div class="csv-vote-group" role="group" aria-label="Bewertung für ${cardLabel}">
+      <button
+        type="button"
+        class="csv-vote-btn is-up ${currentVote === 'up' ? 'is-active' : ''}"
+        data-csv-vote="up"
+        ${rowAttrName}="${escapeHtmlText(rowAttrValue)}"
+        aria-pressed="${currentVote === 'up' ? 'true' : 'false'}"
+        title="Gut bewerten (Upvote &amp; Kenzo Sync)"
+        aria-label="Gut für ${cardLabel}"
+      >
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="${currentVote === 'up' ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M7 10v12" />
+          <path d="M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z" />
+        </svg>
+        <span>Gut</span>
+      </button>
+      <button
+        type="button"
+        class="csv-vote-btn is-down ${currentVote === 'down' ? 'is-active' : ''}"
+        data-csv-vote="down"
+        ${rowAttrName}="${escapeHtmlText(rowAttrValue)}"
+        aria-pressed="${currentVote === 'down' ? 'true' : 'false'}"
+        title="Schlecht bewerten (Downvote &amp; Kenzo Sync)"
+        aria-label="Schlecht für ${cardLabel}"
+      >
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="${currentVote === 'down' ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M17 14V2" />
+          <path d="M9 18.12 10 14H4.17a2 2 0 0 1-1.92-2.56l2.33-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.76a2 2 0 0 0-1.79 1.11L12 22a3.13 3.13 0 0 1-3-3.88Z" />
+        </svg>
+        <span>Schlecht</span>
+      </button>
+    </div>
+  `;
+}
+
 /**
  * Opens the native <dialog> detail view for a CSV history entry (triggered by double-click or button).
- * Displays every card, the exact price entered/stored for that stream, EK/sold data, and cross-CSV history.
+ * Displays every card with Sold Price, Needed Price placeholder, Cardmarket Price, inline Gut/Schlecht voting,
+ * and cross-CSV card price history.
  */
 function openCsvHistoryDetailModal(entryId, options = {}) {
   const allEntries = getCsvHistoryEntries();
@@ -8777,6 +8840,10 @@ function openCsvHistoryDetailModal(entryId, options = {}) {
   if (!entry) {
     showToast('CSV-Eintrag nicht gefunden.', 'error');
     return;
+  }
+
+  if (currentUser?.id && getAllCardRatings().length === 0) {
+    loadLocalCardRatings(currentUser.id);
   }
 
   document.querySelectorAll('dialog.csv-detail-dialog').forEach((el) => {
@@ -8796,33 +8863,49 @@ function openCsvHistoryDetailModal(entryId, options = {}) {
     }
   }
 
-  // Summary metrics
+  // Static price summary metrics
   const totalCards = allCards.length;
   const totalUnits = allCards.reduce((sum, c) => sum + (Number(c.quantity) || 1), 0);
-  const pricedCards = allCards.filter((c) => c.price !== null && c.price !== undefined);
-  const manualCards = allCards.filter((c) => c.priceSource === 'manual' && c.price !== null);
+  const pricedCards = allCards.filter((c) => (c.cmPrice ?? c.price) !== null && (c.cmPrice ?? c.price) !== undefined);
+  const manualCards = allCards.filter((c) => c.priceSource === 'manual' && (c.cmPrice ?? c.price) !== null);
   const buyInCards = allCards.filter((c) => c.buyInPrice !== null && c.buyInPrice !== undefined);
   const soldCards = allCards.filter((c) => c.soldPrice !== null && c.soldPrice !== undefined);
-  const unpricedCards = allCards.filter((c) => c.price === null || c.price === undefined);
 
-  const totalValue = pricedCards.reduce((sum, c) => sum + Number(c.price) * (Number(c.quantity) || 1), 0);
-  const totalBuyIn = buyInCards.reduce((sum, c) => sum + Number(c.buyInPrice) * (Number(c.quantity) || 1), 0);
-  const totalSold = soldCards.reduce((sum, c) => sum + Number(c.soldPrice) * (Number(c.quantity) || 1), 0);
-  const avgPrice = pricedCards.length > 0 ? totalValue / pricedCards.reduce((s, c) => s + (Number(c.quantity) || 1), 0) : null;
-  const maxPrice = pricedCards.length > 0 ? Math.max(...pricedCards.map((c) => Number(c.price))) : null;
+  const totalCmValue = pricedCards.reduce((sum, c) => sum + Number(c.cmPrice ?? c.price) * (Number(c.quantity) || 1), 0);
+  const totalSoldValue = soldCards.reduce((sum, c) => sum + Number(c.soldPrice) * (Number(c.quantity) || 1), 0);
+  const avgSoldPrice = soldCards.length > 0 ? totalSoldValue / soldCards.length : null;
+  const avgCmPrice = pricedCards.length > 0 ? totalCmValue / pricedCards.reduce((s, c) => s + (Number(c.quantity) || 1), 0) : null;
 
+  const isStream = entry.actionType === 'stream';
   const isDownload = entry.actionType === 'download';
+  const typePillClass = isStream ? 'is-stream' : isDownload ? 'is-download' : 'is-upload';
+  const typePillLabel = isStream ? 'Stream' : isDownload ? 'Heruntergeladen' : 'Hochgeladen';
   const effectiveDateStr = getCsvEntryDateBadgeText(entry);
   const uploadedStr = formatGermanDateTime(entry.uploadedAt);
   const downloadedStr = formatGermanDateTime(entry.downloadedAt);
 
+  const computeVoteCounts = () => {
+    let up = 0;
+    let down = 0;
+    let unrated = 0;
+    for (const c of allCards) {
+      const v = getCardVote(toRatingCardFromSnapshot(c));
+      if (v === 'up') up++;
+      else if (v === 'down') down++;
+      else unrated++;
+    }
+    return { up, down, unrated };
+  };
+
   let modalSearch = '';
-  let modalFilter = 'all'; // 'all' | 'priced' | 'manual' | 'buyin' | 'sold' | 'unpriced'
-  let modalSort = 'idx'; // 'idx' | 'price-desc' | 'price-asc' | 'name-asc'
+  let modalFilter = 'all'; // 'all' | 'sold' | 'unrated' | 'up' | 'down' | 'manual' | 'buyin'
+  let modalSort = 'idx'; // 'idx' | 'sold-desc' | 'price-desc' | 'price-asc' | 'name-asc'
   const expandedRowKeys = new Set();
   if (highlightCardKey) {
     expandedRowKeys.add(highlightCardKey);
   }
+
+  const initialVotes = computeVoteCounts();
 
   const dialog = document.createElement('dialog');
   dialog.className = 'csv-detail-dialog';
@@ -8835,9 +8918,7 @@ function openCsvHistoryDetailModal(entryId, options = {}) {
         <div class="csv-detail-header-info">
           <div class="csv-detail-title-row">
             <h1 id="csv-detail-dialog-title" class="csv-detail-title">${escapeHtmlText(entry.displayName)}</h1>
-            <span class="csv-type-pill ${isDownload ? 'is-download' : 'is-upload'}">
-              ${isDownload ? 'Heruntergeladen' : 'Hochgeladen'}
-            </span>
+            <span class="csv-type-pill ${typePillClass}">${typePillLabel}</span>
             <span class="csv-source-pill">${escapeHtmlText(entry.sourceType)}</span>
             ${
               entry.customDate
@@ -8868,32 +8949,40 @@ function openCsvHistoryDetailModal(entryId, options = {}) {
           <div class="csv-detail-kpi">
             <span class="bulk-kpi-eyebrow">Karten in CSV</span>
             <span class="bulk-kpi-value">${totalCards}</span>
-            <span class="bulk-kpi-sub">${totalUnits !== totalCards ? `${totalUnits} Stück gesamt` : 'einzelne Positionen'}</span>
-          </div>
-          <div class="csv-detail-kpi">
-            <span class="bulk-kpi-eyebrow">Hinterlegte Preise</span>
-            <span class="bulk-kpi-value is-success">${pricedCards.length} / ${totalCards}</span>
             <span class="bulk-kpi-sub">${
-              manualCards.length > 0
-                ? `${manualCards.length} manuell hinterlegt`
-                : `${unpricedCards.length} ohne Preis`
+              soldCards.length > 0
+                ? `${soldCards.length} verkauft${totalUnits !== totalCards ? ` · ${totalUnits} Stk.` : ''}`
+                : totalUnits !== totalCards
+                  ? `${totalUnits} Stück gesamt`
+                  : 'einzelne Positionen'
             }</span>
           </div>
           <div class="csv-detail-kpi is-accent">
-            <span class="bulk-kpi-eyebrow">Gesamtwert (CSV)</span>
-            <span class="bulk-kpi-value">${pricedCards.length > 0 ? formatBulkEuro(totalValue) : '—'}</span>
+            <span class="bulk-kpi-eyebrow">${soldCards.length > 0 ? 'Verkauft (Umsatz)' : 'Verkauft'}</span>
+            <span class="bulk-kpi-value ${soldCards.length > 0 ? 'is-success' : ''}">${soldCards.length > 0 ? formatBulkEuro(totalSoldValue) : '—'}</span>
             <span class="bulk-kpi-sub">${
-              soldCards.length > 0
-                ? `Verkauft: ${formatBulkEuro(totalSold)}`
-                : buyInCards.length > 0
-                  ? `EK gesamt: ${formatBulkEuro(totalBuyIn)}`
-                  : 'Summe aller hinterlegten Preise'
+              avgSoldPrice !== null
+                ? `Ø ${formatBulkEuro(avgSoldPrice)} pro Karte`
+                : 'Noch keine Verkaufspreise'
             }</span>
           </div>
           <div class="csv-detail-kpi">
-            <span class="bulk-kpi-eyebrow">Ø Kartenpreis</span>
-            <span class="bulk-kpi-value">${avgPrice !== null ? formatBulkEuro(avgPrice) : '—'}</span>
-            <span class="bulk-kpi-sub">${maxPrice !== null ? `Max: ${formatBulkEuro(maxPrice)}` : 'Keine Preisdaten'}</span>
+            <span class="bulk-kpi-eyebrow">Cardmarket gesamt</span>
+            <span class="bulk-kpi-value">${pricedCards.length > 0 ? formatBulkEuro(totalCmValue) : '—'}</span>
+            <span class="bulk-kpi-sub">${
+              avgCmPrice !== null
+                ? `Ø ${formatBulkEuro(avgCmPrice)}${manualCards.length > 0 ? ` · ${manualCards.length} manuell` : ''}`
+                : 'Keine CM-Preisdaten'
+            }</span>
+          </div>
+          <div class="csv-detail-kpi" id="csv-detail-kpi-votes">
+            <span class="bulk-kpi-eyebrow">Bewertungen (Kenzo)</span>
+            <span class="bulk-kpi-value csv-detail-votes-kpi-val">
+              <span class="is-up-txt">▲ ${initialVotes.up}</span>
+              <span class="csv-kpi-sep">·</span>
+              <span class="is-down-txt">▼ ${initialVotes.down}</span>
+            </span>
+            <span class="bulk-kpi-sub" id="csv-detail-kpi-votes-sub">${initialVotes.unrated} noch offen</span>
           </div>
         </div>
 
@@ -8903,9 +8992,27 @@ function openCsvHistoryDetailModal(entryId, options = {}) {
               <span>Alle</span>
               <span class="bulk-filter-count">${totalCards}</span>
             </button>
-            <button type="button" class="bulk-filter-pill" data-detail-filter="priced" aria-pressed="false">
-              <span>Mit Preis</span>
-              <span class="bulk-filter-count">${pricedCards.length}</span>
+            ${
+              soldCards.length > 0
+                ? `
+                  <button type="button" class="bulk-filter-pill" data-detail-filter="sold" aria-pressed="false">
+                    <span>Verkauft</span>
+                    <span class="bulk-filter-count">${soldCards.length}</span>
+                  </button>
+                `
+                : ''
+            }
+            <button type="button" class="bulk-filter-pill" data-detail-filter="unrated" aria-pressed="false">
+              <span>Unbewertet</span>
+              <span class="bulk-filter-count" id="csv-detail-filter-unrated-count">${initialVotes.unrated}</span>
+            </button>
+            <button type="button" class="bulk-filter-pill" data-detail-filter="up" aria-pressed="false">
+              <span>Gut</span>
+              <span class="bulk-filter-count" id="csv-detail-filter-up-count">${initialVotes.up}</span>
+            </button>
+            <button type="button" class="bulk-filter-pill" data-detail-filter="down" aria-pressed="false">
+              <span>Schlecht</span>
+              <span class="bulk-filter-count" id="csv-detail-filter-down-count">${initialVotes.down}</span>
             </button>
             ${
               manualCards.length > 0
@@ -8927,26 +9034,6 @@ function openCsvHistoryDetailModal(entryId, options = {}) {
                 `
                 : ''
             }
-            ${
-              soldCards.length > 0
-                ? `
-                  <button type="button" class="bulk-filter-pill" data-detail-filter="sold" aria-pressed="false">
-                    <span>Verkauft</span>
-                    <span class="bulk-filter-count">${soldCards.length}</span>
-                  </button>
-                `
-                : ''
-            }
-            ${
-              unpricedCards.length > 0
-                ? `
-                  <button type="button" class="bulk-filter-pill" data-detail-filter="unpriced" aria-pressed="false">
-                    <span>Ohne Preis</span>
-                    <span class="bulk-filter-count">${unpricedCards.length}</span>
-                  </button>
-                `
-                : ''
-            }
           </div>
 
           <div class="csv-detail-search-sort">
@@ -8960,8 +9047,9 @@ function openCsvHistoryDetailModal(entryId, options = {}) {
             />
             <select id="csv-detail-sort-select" class="csv-detail-sort-select" aria-label="Sortierung wählen">
               <option value="idx">Reihenfolge (#)</option>
-              <option value="price-desc">Preis: Hoch → Niedrig</option>
-              <option value="price-asc">Preis: Niedrig → Hoch</option>
+              ${soldCards.length > 0 ? '<option value="sold-desc">Verkauft: Hoch → Niedrig</option>' : ''}
+              <option value="price-desc">Cardmarket: Hoch → Niedrig</option>
+              <option value="price-asc">Cardmarket: Niedrig → Hoch</option>
               <option value="name-asc">Name: A → Z</option>
             </select>
           </div>
@@ -8972,7 +9060,7 @@ function openCsvHistoryDetailModal(entryId, options = {}) {
 
       <footer class="csv-detail-footer">
         <span class="csv-detail-footer-hint" id="csv-detail-count-hint">
-          ${totalCards} Karten geladen · Klick auf „Verlauf“ zeigt Preise aus früheren Streams
+          ${totalCards} Karten · Gut/Schlecht synchronisiert direkt mit Bewertungen &amp; Kenzo Tool
         </span>
         <div class="csv-detail-footer-actions">
           ${
@@ -9004,8 +9092,35 @@ function openCsvHistoryDetailModal(entryId, options = {}) {
   const tableHost = dialog.querySelector('#csv-detail-table-host');
   const countHint = dialog.querySelector('#csv-detail-count-hint');
 
-  function renderDetailTable() {
+  function syncVoteStatsUi() {
+    const counts = computeVoteCounts();
+    const kpiBox = dialog.querySelector('#csv-detail-kpi-votes');
+    if (kpiBox) {
+      const valEl = kpiBox.querySelector('.csv-detail-votes-kpi-val');
+      const subEl = kpiBox.querySelector('#csv-detail-kpi-votes-sub');
+      if (valEl) {
+        valEl.innerHTML = `<span class="is-up-txt">▲ ${counts.up}</span><span class="csv-kpi-sep">·</span><span class="is-down-txt">▼ ${counts.down}</span>`;
+      }
+      if (subEl) {
+        subEl.textContent = counts.unrated > 0 ? `${counts.unrated} noch offen` : 'Alle bewertet';
+      }
+    }
+    const unratedBadge = dialog.querySelector('#csv-detail-filter-unrated-count');
+    const upBadge = dialog.querySelector('#csv-detail-filter-up-count');
+    const downBadge = dialog.querySelector('#csv-detail-filter-down-count');
+    if (unratedBadge) unratedBadge.textContent = String(counts.unrated);
+    if (upBadge) upBadge.textContent = String(counts.up);
+    if (downBadge) downBadge.textContent = String(counts.down);
+  }
+
+  let visibleCardByIndex = [];
+
+  function renderDetailTable({ preserveScroll = false } = {}) {
     if (!tableHost) return;
+
+    const prevScrollTop = preserveScroll
+      ? tableHost.querySelector('.csv-detail-table-wrap')?.scrollTop || 0
+      : 0;
 
     if (allCards.length === 0) {
       tableHost.innerHTML = `
@@ -9019,11 +9134,13 @@ function openCsvHistoryDetailModal(entryId, options = {}) {
 
     const q = modalSearch.trim().toLowerCase();
     let visible = allCards.filter((card) => {
-      if (modalFilter === 'priced' && card.price === null) return false;
-      if (modalFilter === 'manual' && !(card.priceSource === 'manual' && card.price !== null)) return false;
+      const vote = getCardVote(toRatingCardFromSnapshot(card));
+      if (modalFilter === 'sold' && card.soldPrice === null && !card.isSold) return false;
+      if (modalFilter === 'unrated' && vote !== null) return false;
+      if (modalFilter === 'up' && vote !== 'up') return false;
+      if (modalFilter === 'down' && vote !== 'down') return false;
+      if (modalFilter === 'manual' && !(card.priceSource === 'manual' && (card.cmPrice ?? card.price) !== null)) return false;
       if (modalFilter === 'buyin' && card.buyInPrice === null) return false;
-      if (modalFilter === 'sold' && card.soldPrice === null) return false;
-      if (modalFilter === 'unpriced' && card.price !== null) return false;
 
       if (!q) return true;
       const hay = [
@@ -9042,20 +9159,24 @@ function openCsvHistoryDetailModal(entryId, options = {}) {
       return hay.includes(q);
     });
 
-    if (modalSort === 'price-desc') {
-      visible = [...visible].sort((a, b) => (b.price ?? -1) - (a.price ?? -1));
+    if (modalSort === 'sold-desc') {
+      visible = [...visible].sort((a, b) => (b.soldPrice ?? -1) - (a.soldPrice ?? -1));
+    } else if (modalSort === 'price-desc') {
+      visible = [...visible].sort((a, b) => ((b.cmPrice ?? b.price) ?? -1) - ((a.cmPrice ?? a.price) ?? -1));
     } else if (modalSort === 'price-asc') {
-      visible = [...visible].sort((a, b) => (a.price ?? Number.POSITIVE_INFINITY) - (b.price ?? Number.POSITIVE_INFINITY));
+      visible = [...visible].sort((a, b) => ((a.cmPrice ?? a.price) ?? Number.POSITIVE_INFINITY) - ((b.cmPrice ?? b.price) ?? Number.POSITIVE_INFINITY));
     } else if (modalSort === 'name-asc') {
       visible = [...visible].sort((a, b) => (a.name || '').localeCompare(b.name || '', 'de'));
     } else {
       visible = [...visible].sort((a, b) => (a.idx || 0) - (b.idx || 0));
     }
 
+    visibleCardByIndex = visible;
+
     if (countHint) {
       countHint.textContent =
         visible.length === totalCards
-          ? `${totalCards} Karten · Klick auf „Verlauf“ vergleicht Preise aus anderen Streams`
+          ? `${totalCards} Karten · Gut/Schlecht synchronisiert direkt mit Bewertungen & Kenzo Tool`
           : `${visible.length} von ${totalCards} Karten angezeigt`;
     }
 
@@ -9077,26 +9198,31 @@ function openCsvHistoryDetailModal(entryId, options = {}) {
         const hasCrossHistory = historyList.length > 1;
         const isExpanded = hasCrossHistory && expandedRowKeys.has(rowId);
         const isHighlighted = Boolean(highlightCardKey && cardKey === highlightCardKey);
+        const currentVote = getCardVote(toRatingCardFromSnapshot(card));
 
         const safeThumb = card.imageUrl ? getProxiedImageSrc(card.imageUrl) || card.imageUrl : null;
-        const priceMain = card.price !== null ? formatBulkEuro(card.price) : '—';
+        const cmVal = card.cmPrice ?? card.price;
+        const cmDisplay = cmVal !== null && cmVal !== undefined ? formatBulkEuro(cmVal) : '—';
         const showCsvPriceDiff =
           card.csvPrice !== null &&
-          card.price !== null &&
-          Math.abs(card.csvPrice - card.price) >= 0.01;
+          cmVal !== null &&
+          Math.abs(card.csvPrice - cmVal) >= 0.01;
 
-        const streamExtras = [];
-        if (card.buyInPrice !== null) {
-          streamExtras.push(`<span class="csv-detail-ek-pill">EK ${escapeHtmlText(formatBulkEuro(card.buyInPrice))}</span>`);
-        }
-        if (card.soldPrice !== null) {
-          streamExtras.push(`<span class="csv-detail-sold-pill">Verkauft ${escapeHtmlText(formatBulkEuro(card.soldPrice))}</span>`);
-        } else if (card.isSold) {
-          streamExtras.push(`<span class="csv-detail-sold-pill">Verkauft</span>`);
-        }
-        if (streamExtras.length === 0 && card.format) {
-          streamExtras.push(`<span class="csv-detail-format-txt">${escapeHtmlText(card.format)}</span>`);
-        }
+        const soldDisplay =
+          card.soldPrice !== null && card.soldPrice !== undefined
+            ? formatBulkEuro(card.soldPrice)
+            : card.isSold
+              ? 'Verkauft'
+              : '—';
+        const soldVsCmBadge =
+          card.soldPrice !== null && cmVal !== null
+            ? formatCsvHistoryDeltaBadge(card.soldPrice, cmVal)
+            : '';
+
+        const neededCellHtml =
+          card.neededPrice !== null && card.neededPrice !== undefined
+            ? `<span class="csv-detail-needed-val">${escapeHtmlText(formatBulkEuro(card.neededPrice))}</span>`
+            : `<span class="csv-needed-placeholder" title="Wird später anhand EK-Preis &amp; Gebühren berechnet">Folgt</span>`;
 
         let timelineSubRow = '';
         if (isExpanded) {
@@ -9118,19 +9244,19 @@ function openCsvHistoryDetailModal(entryId, options = {}) {
                     }
                   </div>
                   <div class="csv-timeline-right">
+                    ${
+                      occ.soldPrice !== null
+                        ? `<span class="csv-detail-sold-pill">Verkauft ${escapeHtmlText(formatBulkEuro(occ.soldPrice))}</span>`
+                        : ''
+                    }
                     <span class="csv-timeline-price ${occ.price === null ? 'is-empty' : ''}">${
-                      occ.price !== null ? escapeHtmlText(formatBulkEuro(occ.price)) : '—'
+                      occ.price !== null ? `CM ${escapeHtmlText(formatBulkEuro(occ.price))}` : '—'
                     }</span>
                     ${renderCsvPriceSourceBadge(occ.priceSource)}
                     ${olderOcc && occ.price !== null ? formatCsvHistoryDeltaBadge(occ.price, olderOcc.price) : ''}
                     ${
                       occ.buyInPrice !== null
                         ? `<span class="csv-detail-ek-pill">EK ${escapeHtmlText(formatBulkEuro(occ.buyInPrice))}</span>`
-                        : ''
-                    }
-                    ${
-                      occ.soldPrice !== null
-                        ? `<span class="csv-detail-sold-pill">Verkauft ${escapeHtmlText(formatBulkEuro(occ.soldPrice))}</span>`
                         : ''
                     }
                   </div>
@@ -9141,7 +9267,7 @@ function openCsvHistoryDetailModal(entryId, options = {}) {
 
           timelineSubRow = `
             <tr class="csv-card-timeline-row">
-              <td colspan="5">
+              <td colspan="7">
                 <div class="csv-card-timeline-box">
                   <div class="csv-card-timeline-heading">
                     Preisverlauf für <strong>${escapeHtmlText(card.name)}</strong> über ${historyList.length} CSVs / Streams
@@ -9154,7 +9280,7 @@ function openCsvHistoryDetailModal(entryId, options = {}) {
         }
 
         return `
-          <tr class="csv-detail-row ${isHighlighted ? 'is-highlighted' : ''}" data-card-key="${escapeHtmlText(cardKey)}">
+          <tr class="csv-detail-row ${isHighlighted ? 'is-highlighted' : ''} ${currentVote === 'up' ? 'is-voted-up' : ''} ${currentVote === 'down' ? 'is-voted-down' : ''}" data-card-key="${escapeHtmlText(cardKey)}" data-visible-idx="${renderIdx}">
             <td class="csv-detail-col-idx">#${escapeHtmlText(card.idx)}</td>
             <th scope="row" class="csv-detail-col-card">
               <div class="csv-detail-card-cell">
@@ -9182,10 +9308,35 @@ function openCsvHistoryDetailModal(entryId, options = {}) {
                 </div>
               </div>
             </th>
+            <td class="csv-detail-col-sold">
+              <div class="csv-detail-price-wrap">
+                <span class="csv-detail-sold-val ${card.soldPrice === null && !card.isSold ? 'is-empty' : ''}">
+                  ${escapeHtmlText(soldDisplay)}
+                </span>
+                ${soldVsCmBadge}
+              </div>
+              ${
+                card.soldPrice !== null && cmVal !== null
+                  ? '<div class="csv-detail-price-sub">vs. Cardmarket</div>'
+                  : card.format && card.soldPrice === null
+                    ? `<div class="csv-detail-price-sub">${escapeHtmlText(card.format)}</div>`
+                    : ''
+              }
+            </td>
+            <td class="csv-detail-col-needed">
+              <div class="csv-detail-needed-wrap">
+                ${neededCellHtml}
+                ${
+                  card.buyInPrice !== null
+                    ? `<span class="csv-detail-ek-pill">EK ${escapeHtmlText(formatBulkEuro(card.buyInPrice))}</span>`
+                    : ''
+                }
+              </div>
+            </td>
             <td class="csv-detail-col-price">
               <div class="csv-detail-price-wrap">
-                <span class="csv-detail-price-val ${card.price === null ? 'is-empty' : ''} ${card.priceSource === 'manual' ? 'is-manual' : ''}">
-                  ${escapeHtmlText(priceMain)}
+                <span class="csv-detail-price-val ${cmVal === null ? 'is-empty' : ''} ${card.priceSource === 'manual' ? 'is-manual' : ''}">
+                  ${escapeHtmlText(cmDisplay)}
                 </span>
                 ${renderCsvPriceSourceBadge(card.priceSource)}
               </div>
@@ -9197,19 +9348,17 @@ function openCsvHistoryDetailModal(entryId, options = {}) {
                     : ''
               }
             </td>
-            <td class="csv-detail-col-stream">
-              <div class="csv-detail-stream-pills">
-                ${streamExtras.length > 0 ? streamExtras.join('') : '<span class="csv-detail-muted">—</span>'}
-              </div>
+            <td class="csv-detail-col-vote">
+              ${renderCsvInlineVoteGroupHtml(card, 'data-vote-row-idx', String(renderIdx))}
             </td>
             <td class="csv-detail-col-history">
               ${
                 hasCrossHistory
                   ? `<button type="button" class="csv-card-history-btn ${isExpanded ? 'is-open' : ''}" data-toggle-timeline="${escapeHtmlText(rowId)}" aria-expanded="${isExpanded}">
-                       <span>${historyList.length}× im Verlauf</span>
+                       <span>${historyList.length}×</span>
                        <span class="csv-chevron" aria-hidden="true">${isExpanded ? '▴' : '▾'}</span>
                      </button>`
-                  : '<span class="csv-detail-muted">Einmalig</span>'
+                  : '<span class="csv-detail-muted">1×</span>'
               }
             </td>
           </tr>
@@ -9222,15 +9371,17 @@ function openCsvHistoryDetailModal(entryId, options = {}) {
       <div tabindex="0" role="region" aria-labelledby="csv-detail-table-caption" class="csv-detail-table-wrap">
         <table class="csv-detail-table">
           <caption id="csv-detail-table-caption" class="sr-only">
-            Karten und hinterlegte Preise in ${escapeHtmlText(entry.displayName)}
+            Karten, Verkaufspreise, Cardmarket-Preise und Bewertungen in ${escapeHtmlText(entry.displayName)}
           </caption>
           <thead>
             <tr>
               <th scope="col" class="csv-detail-col-idx">#</th>
               <th scope="col" class="csv-detail-col-card">Karte</th>
-              <th scope="col" class="csv-detail-col-price">Hinterlegter Preis</th>
-              <th scope="col" class="csv-detail-col-stream">EK / Stream</th>
-              <th scope="col" class="csv-detail-col-history">Karten-Verlauf</th>
+              <th scope="col" class="csv-detail-col-sold">Verkauft</th>
+              <th scope="col" class="csv-detail-col-needed">Benötigt</th>
+              <th scope="col" class="csv-detail-col-price">Cardmarket</th>
+              <th scope="col" class="csv-detail-col-vote">Bewertung</th>
+              <th scope="col" class="csv-detail-col-history">Verlauf</th>
             </tr>
           </thead>
           <tbody>
@@ -9240,7 +9391,10 @@ function openCsvHistoryDetailModal(entryId, options = {}) {
       </div>
     `;
 
-    if (highlightCardKey) {
+    const wrapEl = tableHost.querySelector('.csv-detail-table-wrap');
+    if (preserveScroll && wrapEl) {
+      wrapEl.scrollTop = prevScrollTop;
+    } else if (highlightCardKey) {
       const targetRow = tableHost.querySelector(`tr[data-card-key="${CSS.escape(highlightCardKey)}"]`);
       if (targetRow) {
         requestAnimationFrame(() => {
@@ -9299,6 +9453,31 @@ function openCsvHistoryDetailModal(entryId, options = {}) {
   });
 
   tableHost?.addEventListener('click', (e) => {
+    const voteBtn = e.target.closest('[data-csv-vote]');
+    if (voteBtn) {
+      const vote = voteBtn.getAttribute('data-csv-vote');
+      const idx = parseInt(voteBtn.getAttribute('data-vote-row-idx') || '-1', 10);
+      const card = visibleCardByIndex[idx];
+      if (!card || (vote !== 'up' && vote !== 'down')) return;
+
+      const ratingObj = toRatingCardFromSnapshot(card);
+      const res = setCardVote(currentUser?.id, ratingObj, vote, { toggleSame: true });
+      updateDashboardTabCounts();
+      syncVoteStatsUi();
+
+      const label = res.entry?.nameDe || card.name || 'Karte';
+      if (res.action === 'removed') {
+        showToast(`Bewertung für „${label}“ entfernt.`);
+      } else if (res.vote === 'up') {
+        showToast(`👍 „${label}“ als Gut gespeichert (Kenzo Sync aktiv).`);
+      } else if (res.vote === 'down') {
+        showToast(`👎 „${label}“ als Schlecht gespeichert (Kenzo Sync aktiv).`);
+      }
+
+      renderDetailTable({ preserveScroll: true });
+      return;
+    }
+
     const thumbBtn = e.target.closest('[data-lightbox-src]');
     if (thumbBtn) {
       openCsvDetailImageLightbox(
@@ -9317,7 +9496,7 @@ function openCsvHistoryDetailModal(entryId, options = {}) {
         } else {
           expandedRowKeys.add(rowKey);
         }
-        renderDetailTable();
+        renderDetailTable({ preserveScroll: true });
       }
       return;
     }
@@ -9349,7 +9528,12 @@ let csvCardHistoryLimit = 80;
 function renderCsvHistoryTab(container) {
   container.innerHTML = '';
 
+  if (currentUser?.id && getAllCardRatings().length === 0) {
+    loadLocalCardRatings(currentUser.id);
+  }
+
   const allEntries = getCsvHistoryEntries();
+  const streamCount = allEntries.filter((e) => e.actionType === 'stream').length;
   const downloadCount = allEntries.filter((e) => e.actionType === 'download').length;
   const uploadCount = allEntries.filter((e) => e.actionType === 'upload').length;
   const totalCardsTracked = allEntries.reduce((sum, e) => sum + (Number(e.cardCount) || 0), 0);
@@ -9361,14 +9545,18 @@ function renderCsvHistoryTab(container) {
   const entrySummaryMap = new Map();
   for (const entry of allEntries) {
     const cards = getCardsForCsvHistoryEntry(entry);
-    const priced = cards.filter((c) => c.price !== null && c.price !== undefined);
-    const manualCount = cards.filter((c) => c.priceSource === 'manual' && c.price !== null).length;
-    const totalVal = priced.reduce((sum, c) => sum + Number(c.price) * (Number(c.quantity) || 1), 0);
+    const priced = cards.filter((c) => (c.cmPrice ?? c.price) !== null && (c.cmPrice ?? c.price) !== undefined);
+    const manualCount = cards.filter((c) => c.priceSource === 'manual' && (c.cmPrice ?? c.price) !== null).length;
+    const sold = cards.filter((c) => c.soldPrice !== null && c.soldPrice !== undefined);
+    const totalVal = priced.reduce((sum, c) => sum + Number(c.cmPrice ?? c.price) * (Number(c.quantity) || 1), 0);
+    const totalSoldVal = sold.reduce((sum, c) => sum + Number(c.soldPrice) * (Number(c.quantity) || 1), 0);
     entrySummaryMap.set(entry.id, {
       cards,
       pricedCount: priced.length,
       manualCount,
+      soldCount: sold.length,
       totalVal,
+      totalSoldVal,
     });
   }
 
@@ -9443,7 +9631,7 @@ function renderCsvHistoryTab(container) {
         <div class="bulk-kpi-card">
           <span class="bulk-kpi-eyebrow">Einträge gesamt</span>
           <span class="bulk-kpi-value">${allEntries.length}</span>
-          <span class="bulk-kpi-sub">im Verlauf gespeichert</span>
+          <span class="bulk-kpi-sub">${streamCount > 0 ? `${streamCount} abgeschlossene Streams` : 'im Verlauf gespeichert'}</span>
         </div>
         <div class="bulk-kpi-card is-primary">
           <span class="bulk-kpi-eyebrow">Heruntergeladen</span>
@@ -9489,6 +9677,10 @@ function renderCsvHistoryTab(container) {
                 <button type="button" class="bulk-filter-pill ${csvHistoryFilter === 'all' ? 'active' : ''}" data-csv-filter="all" aria-pressed="${csvHistoryFilter === 'all'}">
                   <span>Alle</span>
                   <span class="bulk-filter-count">${allEntries.length}</span>
+                </button>
+                <button type="button" class="bulk-filter-pill ${csvHistoryFilter === 'stream' ? 'active' : ''}" data-csv-filter="stream" aria-pressed="${csvHistoryFilter === 'stream'}">
+                  <span>Streams</span>
+                  <span class="bulk-filter-count">${streamCount}</span>
                 </button>
                 <button type="button" class="bulk-filter-pill ${csvHistoryFilter === 'download' ? 'active' : ''}" data-csv-filter="download" aria-pressed="${csvHistoryFilter === 'download'}">
                   <span>Heruntergeladen</span>
@@ -9565,15 +9757,18 @@ function renderCsvHistoryTab(container) {
               : filteredEntries
                   .map((entry) => {
                     const isEditing = editingCsvHistoryId === entry.id;
+                    const isStream = entry.actionType === 'stream';
                     const isDownload = entry.actionType === 'download';
+                    const cardTypeClass = isStream ? 'is-stream' : isDownload ? 'is-download' : 'is-upload';
+                    const cardTypeLabel = isStream ? 'Stream' : isDownload ? 'Heruntergeladen' : 'Hochgeladen';
                     const uploadedStr = formatGermanDateTime(entry.uploadedAt);
                     const downloadedStr = formatGermanDateTime(entry.downloadedAt);
                     const customDateFormatted = formatGermanDateOnly(entry.customDate);
-                    const summary = entrySummaryMap.get(entry.id) || { cards: [], pricedCount: 0, manualCount: 0, totalVal: 0 };
+                    const summary = entrySummaryMap.get(entry.id) || { cards: [], pricedCount: 0, manualCount: 0, soldCount: 0, totalVal: 0, totalSoldVal: 0 };
                     const canOpenDetail = summary.cards.length > 0 || entry.hasCards || entry.hasContent;
 
                     return `
-                      <article class="csv-history-card ${isDownload ? 'is-download' : 'is-upload'} ${canOpenDetail ? 'is-inspectable' : ''}" data-entry-id="${escapeHtmlText(entry.id)}" title="${canOpenDetail ? 'Doppelklick zum Öffnen der Karten & Preise' : ''}">
+                      <article class="csv-history-card ${cardTypeClass} ${canOpenDetail ? 'is-inspectable' : ''}" data-entry-id="${escapeHtmlText(entry.id)}" title="${canOpenDetail ? 'Doppelklick zum Öffnen der Karten, Preise & Bewertungen' : ''}">
                         <div class="csv-history-card-main">
                           <div class="csv-history-top-row">
                             <div class="csv-history-title-wrap">
@@ -9595,14 +9790,19 @@ function renderCsvHistoryTab(container) {
                                   : `
                                     <div class="csv-title-line">
                                       <h3 class="csv-entry-title">${escapeHtmlText(entry.displayName)}</h3>
-                                      <span class="csv-type-pill ${isDownload ? 'is-download' : 'is-upload'}">
-                                        ${isDownload ? 'Heruntergeladen' : 'Hochgeladen'}
+                                      <span class="csv-type-pill ${cardTypeClass}">
+                                        ${cardTypeLabel}
                                       </span>
                                       <span class="csv-source-pill">${escapeHtmlText(entry.sourceType)}</span>
                                       <span class="csv-count-pill">${entry.cardCount} Karten</span>
                                       ${
+                                        summary.soldCount > 0
+                                          ? `<span class="csv-detail-sold-pill">${summary.soldCount} verkauft · ${escapeHtmlText(formatBulkEuro(summary.totalSoldVal))}</span>`
+                                          : ''
+                                      }
+                                      ${
                                         summary.pricedCount > 0
-                                          ? `<span class="csv-value-pill">${escapeHtmlText(formatBulkEuro(summary.totalVal))}</span>`
+                                          ? `<span class="csv-value-pill">CM ${escapeHtmlText(formatBulkEuro(summary.totalVal))}</span>`
                                           : ''
                                       }
                                       ${
@@ -9615,7 +9815,7 @@ function renderCsvHistoryTab(container) {
                                       Datei: <code>${escapeHtmlText(entry.fileName)}</code>
                                       ${
                                         canOpenDetail
-                                          ? `<span class="csv-dblclick-hint">· Doppelklick für Karten &amp; Preise</span>`
+                                          ? `<span class="csv-dblclick-hint">· Doppelklick für Karten, Preise &amp; Gut/Schlecht</span>`
                                           : ''
                                       }
                                     </div>
@@ -9925,6 +10125,33 @@ function renderCsvHistoryTab(container) {
     });
 
     listEl.addEventListener('click', (e) => {
+      // Inline Gut/Schlecht vote inside Karten-Verlauf
+      const cardHistoryVoteBtn = e.target.closest('[data-csv-vote][data-vote-card-key]');
+      if (cardHistoryVoteBtn) {
+        const vote = cardHistoryVoteBtn.getAttribute('data-csv-vote');
+        const cardKey = cardHistoryVoteBtn.getAttribute('data-vote-card-key');
+        const targetCard = filteredCardHistories.find((c) => c.key === cardKey);
+        if (targetCard && (vote === 'up' || vote === 'down')) {
+          const ratingObj = toRatingCardFromSnapshot({
+            ...targetCard,
+            price: targetCard.latestPrice,
+            cmPrice: targetCard.latestPrice,
+          });
+          const res = setCardVote(currentUser?.id, ratingObj, vote, { toggleSame: true });
+          updateDashboardTabCounts();
+          const label = res.entry?.nameDe || targetCard.name || 'Karte';
+          if (res.action === 'removed') {
+            showToast(`Bewertung für „${label}“ entfernt.`);
+          } else if (res.vote === 'up') {
+            showToast(`👍 „${label}“ als Gut gespeichert (Kenzo Sync aktiv).`);
+          } else if (res.vote === 'down') {
+            showToast(`👎 „${label}“ als Schlecht gespeichert (Kenzo Sync aktiv).`);
+          }
+          renderCsvHistoryTab(container);
+        }
+        return;
+      }
+
       // Load more cards in Karten-Verlauf
       const loadMoreBtn = e.target.closest('#btn-card-history-load-more');
       if (loadMoreBtn) {
@@ -10101,9 +10328,14 @@ function renderCsvCardHistoryListHtml(filteredCards) {
                     ? `Spanne: ${escapeHtmlText(formatBulkEuro(card.minPrice))} – ${escapeHtmlText(formatBulkEuro(card.maxPrice))}`
                     : card.latestBuyIn !== null
                       ? `Letzter EK: ${escapeHtmlText(formatBulkEuro(card.latestBuyIn))}`
-                      : 'Letzter hinterlegter Preis'
+                      : 'Letzter hinterlegter CM-Preis'
                 }
               </div>
+              ${renderCsvInlineVoteGroupHtml(
+                { ...card, price: card.latestPrice, cmPrice: card.latestPrice },
+                'data-vote-card-key',
+                card.key
+              )}
             </div>
           </div>
 
@@ -10459,6 +10691,34 @@ async function renderStreamOverlayTab(container) {
         showToast(`👎 "${cardLabel}" zu Downvotes hinzugefügt (Kenzo Sync aktiv).`);
       }
       return res.vote;
+    },
+    onSaveStreamToHistory: ({ queue, displayName, customDate, existingEntryId, downloadCsv }) => {
+      const saved = saveCompletedStreamToCsvHistory(currentUser?.id, {
+        items: queue,
+        displayName,
+        customDate,
+        existingEntryId,
+        getVote: (card) => getCardVote(card),
+      });
+      if (!saved) {
+        showToast('Stream konnte nicht gespeichert werden (keine Karten vorhanden).', 'error');
+        return null;
+      }
+      activeStreamHistoryEntryId = saved.id;
+      updateDashboardTabCounts();
+      if (downloadCsv) {
+        downloadCsvHistoryEntry(saved);
+        showToast(`Stream „${saved.displayName}“ gespeichert & CSV heruntergeladen.`);
+      } else {
+        showToast(`Stream „${saved.displayName}“ inkl. aller Preise im CSV-Verlauf gespeichert.`);
+      }
+      return saved;
+    },
+    onOpenSavedHistoryEntry: (entryId) => {
+      navigate('/csv-history');
+      requestAnimationFrame(() => {
+        if (entryId) openCsvHistoryDetailModal(entryId);
+      });
     },
     onOpenExternalCm: (card) => {
       if (!card) return;

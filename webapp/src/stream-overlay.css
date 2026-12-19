@@ -3324,6 +3324,10 @@ dialog.so-fees-dialog::backdrop {
   border-color: var(--theme-border-hover);
 }
 
+.csv-history-card.is-stream {
+  border-left: 3px solid #a855f7;
+}
+
 .csv-history-card.is-download {
   border-left: 3px solid #22c55e;
 }
@@ -3368,6 +3372,12 @@ dialog.so-fees-dialog::backdrop {
   font-size: 0.7rem;
   font-weight: 700;
   letter-spacing: 0.02em;
+}
+
+.csv-type-pill.is-stream {
+  background: rgba(168, 85, 247, 0.16);
+  color: #d8b4fe;
+  border: 1px solid rgba(168, 85, 247, 0.34);
 }
 
 .csv-type-pill.is-download {
@@ -4036,7 +4046,7 @@ dialog.csv-detail-dialog {
   border-radius: var(--theme-radius-xl);
   background: #121215;
   color: var(--theme-text);
-  width: min(1060px, calc(100vw - 24px));
+  width: min(1180px, calc(100vw - 24px));
   max-height: min(92dvh, 880px);
   margin: auto;
   box-shadow: 0 32px 72px rgba(0, 0, 0, 0.88);
@@ -4236,9 +4246,11 @@ dialog.csv-detail-dialog::backdrop {
   text-align: left;
   --label-idx: "#";
   --label-card: "Karte";
-  --label-price: "Hinterlegter Preis";
-  --label-stream: "EK / Stream";
-  --label-history: "Karten-Verlauf";
+  --label-sold: "Verkauft";
+  --label-needed: "Benötigt";
+  --label-price: "Cardmarket";
+  --label-vote: "Bewertung";
+  --label-history: "Verlauf";
 }
 
 .csv-detail-table thead {
@@ -4275,6 +4287,122 @@ dialog.csv-detail-dialog::backdrop {
   background: rgba(245, 158, 11, 0.09);
   outline: 1px solid rgba(245, 158, 11, 0.32);
   outline-offset: -1px;
+}
+
+.csv-detail-row.is-voted-up {
+  background: rgba(34, 197, 94, 0.045);
+}
+
+.csv-detail-row.is-voted-down {
+  background: rgba(239, 68, 68, 0.045);
+}
+
+.csv-detail-votes-kpi-val {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.csv-detail-votes-kpi-val .is-up-txt {
+  color: #4ade80;
+}
+
+.csv-detail-votes-kpi-val .is-down-txt {
+  color: #f87171;
+}
+
+.csv-detail-votes-kpi-val .csv-kpi-sep {
+  color: #52525b;
+  font-weight: 400;
+}
+
+.csv-detail-sold-val {
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: #4ade80;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.csv-detail-sold-val.is-empty {
+  color: #52525b;
+  font-weight: 500;
+}
+
+.csv-detail-needed-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.csv-detail-needed-val {
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: #f4f4f5;
+  font-variant-numeric: tabular-nums;
+}
+
+.csv-needed-placeholder {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px dashed rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.025);
+  color: #71717a;
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.csv-vote-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.csv-vote-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 10px;
+  min-height: 32px;
+  border-radius: 7px;
+  border: 1px solid var(--theme-border);
+  background: rgba(255, 255, 255, 0.03);
+  color: #a1a1aa;
+  font-size: 0.75rem;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.csv-vote-btn.is-up:hover {
+  background: rgba(34, 197, 94, 0.12);
+  border-color: rgba(34, 197, 94, 0.36);
+  color: #4ade80;
+}
+
+.csv-vote-btn.is-up.is-active {
+  background: rgba(34, 197, 94, 0.2);
+  border-color: rgba(34, 197, 94, 0.55);
+  color: #4ade80;
+}
+
+.csv-vote-btn.is-down:hover {
+  background: rgba(239, 68, 68, 0.12);
+  border-color: rgba(239, 68, 68, 0.36);
+  color: #f87171;
+}
+
+.csv-vote-btn.is-down.is-active {
+  background: rgba(239, 68, 68, 0.2);
+  border-color: rgba(239, 68, 68, 0.55);
+  color: #f87171;
 }
 
 .csv-detail-col-idx {
@@ -4628,7 +4756,7 @@ dialog.csv-detail-dialog::backdrop {
 }
 
 /* Container-query responsive stacked cards for narrow screens */
-@container (width < 680px) {
+@container (width < 780px) {
   .csv-detail-table,
   .csv-detail-table thead,
   .csv-detail-table tbody,
@@ -4668,12 +4796,18 @@ dialog.csv-detail-dialog::backdrop {
     content: var(--label-idx);
   }
   .csv-detail-row > td:nth-child(3)::before {
-    content: var(--label-price);
+    content: var(--label-sold);
   }
   .csv-detail-row > td:nth-child(4)::before {
-    content: var(--label-stream);
+    content: var(--label-needed);
   }
   .csv-detail-row > td:nth-child(5)::before {
+    content: var(--label-price);
+  }
+  .csv-detail-row > td:nth-child(6)::before {
+    content: var(--label-vote);
+  }
+  .csv-detail-row > td:nth-child(7)::before {
     content: var(--label-history);
   }
 
@@ -4889,6 +5023,121 @@ dialog.csv-detail-img-dialog::backdrop {
   padding-top: 8px;
 }
 
+/* Stream Overlay — Finish & Save Stream to CSV History Card */
+.so-btn-finish-trigger {
+  border-color: rgba(34, 197, 94, 0.34);
+  color: #4ade80;
+  background: rgba(34, 197, 94, 0.1);
+}
+
+.so-btn-finish-trigger:hover {
+  background: rgba(34, 197, 94, 0.18);
+  border-color: rgba(34, 197, 94, 0.55);
+  color: #86efac;
+}
+
+.so-finish-save-card {
+  width: 100%;
+  max-width: 720px;
+  margin-top: 1.25rem;
+  padding: 18px 20px;
+  border-radius: var(--theme-radius-lg);
+  background: #18181b;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.so-finish-save-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.so-finish-save-title {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 700;
+  color: #ffffff;
+}
+
+.so-finish-save-desc {
+  margin: 4px 0 0;
+  font-size: 0.8125rem;
+  color: #a1a1aa;
+  line-height: 1.45;
+}
+
+.so-finish-saved-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: rgba(34, 197, 94, 0.15);
+  border: 1px solid rgba(34, 197, 94, 0.36);
+  color: #4ade80;
+  font-size: 0.75rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.so-finish-save-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 180px;
+  gap: 10px;
+}
+
+.so-finish-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #a1a1aa;
+}
+
+.so-finish-input {
+  min-height: 40px;
+  padding: 8px 11px;
+  border-radius: var(--theme-radius);
+  border: 1px solid var(--theme-border-hover);
+  background: #09090b;
+  color: #ffffff;
+  font-size: 0.875rem;
+  font-family: inherit;
+  color-scheme: dark;
+}
+
+.so-finish-input:focus {
+  outline: 2px solid rgba(255, 255, 255, 0.35);
+  outline-offset: 1px;
+}
+
+.so-finish-save-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.so-finish-open-verlauf-btn {
+  border-color: rgba(168, 85, 247, 0.42);
+  color: #e9d5ff;
+  background: rgba(168, 85, 247, 0.14);
+}
+
+.so-finish-open-verlauf-btn:hover {
+  background: rgba(168, 85, 247, 0.24);
+  border-color: rgba(168, 85, 247, 0.65);
+}
+
 @media (pointer: coarse) {
   .so-vote-btn,
   .so-list-vote-btn,
@@ -4898,6 +5147,7 @@ dialog.csv-detail-img-dialog::backdrop {
   .csv-detail-close-btn,
   .csv-card-history-btn,
   .csv-card-occ-chip,
+  .csv-vote-btn,
   .ratings-subtab,
   .rating-action-btn {
     min-height: 44px;
@@ -4909,7 +5159,8 @@ dialog.csv-detail-img-dialog::backdrop {
   }
   .history-search-input,
   .csv-rename-input,
-  .csv-detail-sort-select {
+  .csv-detail-sort-select,
+  .so-finish-input {
     font-size: 16px;
     min-height: 44px;
   }
@@ -4921,6 +5172,9 @@ dialog.csv-detail-img-dialog::backdrop {
   }
   .csv-detail-kpis {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .so-finish-save-fields {
+    grid-template-columns: 1fr;
   }
   .ratings-cards-grid {
     grid-template-columns: 1fr;
