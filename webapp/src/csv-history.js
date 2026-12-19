@@ -174,6 +174,8 @@ function sanitizeCardSnapshot(raw, fallbackIdx = 1) {
   const csvPrice = sanitizePriceNum(raw.csvPrice ?? raw.rawPrice);
   const buyInPrice = sanitizePriceNum(raw.buyInPrice ?? raw.buy_in_price);
   const neededPrice = sanitizePriceNum(raw.neededPrice ?? raw.needed_price);
+  const cardTypeId = String(raw.cardTypeId ?? raw.card_type_id ?? '').trim().slice(0, 64);
+  const cardTypeName = String(raw.cardTypeName ?? raw.card_type_name ?? raw.cardType ?? '').trim().slice(0, 80);
   const soldPrice = sanitizePriceNum(raw.soldPrice);
   const isSold = Boolean(raw.isSold || soldPrice !== null);
   const format = String(raw.format ?? raw.verkaufsformat ?? '').trim().slice(0, 40);
@@ -204,6 +206,8 @@ function sanitizeCardSnapshot(raw, fallbackIdx = 1) {
     csvPrice,
     buyInPrice,
     neededPrice,
+    cardTypeId,
+    cardTypeName,
     soldPrice,
     isSold,
     format,
@@ -235,6 +239,8 @@ function compactCardForStorage(card, { stripImage = false } = {}) {
   }
   if (card.buyInPrice !== null && card.buyInPrice !== undefined) out.buyInPrice = card.buyInPrice;
   if (card.neededPrice !== null && card.neededPrice !== undefined) out.neededPrice = card.neededPrice;
+  if (card.cardTypeId) out.cardTypeId = card.cardTypeId;
+  if (card.cardTypeName) out.cardTypeName = card.cardTypeName;
   if (card.soldPrice !== null && card.soldPrice !== undefined) out.soldPrice = card.soldPrice;
   if (card.isSold) out.isSold = true;
   if (card.format) out.format = card.format;
@@ -290,6 +296,8 @@ export function buildCardSnapshots(items) {
           csvPrice: rawCsvPrice,
           buyInPrice: buyInNum,
           neededPrice: sanitizePriceNum(item.neededPrice),
+          cardTypeId: item.cardTypeId || '',
+          cardTypeName: item.cardTypeName || '',
           soldPrice: sanitizePriceNum(item.soldPrice),
           isSold: Boolean(item.isSold),
           format: item.whatnot?.verkaufsformat || '',
@@ -361,6 +369,7 @@ export function parseCardsFromCsvContent(csvContent) {
         const soldPrice = sanitizePriceNum(soldRaw);
         const neededRaw = rawRow['needed_price'] ?? rawRow['benoetigt'] ?? rawRow['Benötigt (€)'] ?? '';
         const neededPrice = sanitizePriceNum(neededRaw);
+        const cardTypeName = String(rawRow['kartentyp'] ?? rawRow['Kartentyp'] ?? rawRow['card_type'] ?? '').trim();
         const statusStr = String(rawRow['status'] || rawRow['Status'] || '').toLowerCase();
 
         return sanitizeCardSnapshot(
@@ -380,6 +389,7 @@ export function parseCardsFromCsvContent(csvContent) {
             csvPrice,
             buyInPrice: norm.buyInPrice ?? null,
             neededPrice,
+            cardTypeName,
             soldPrice,
             isSold: soldPrice !== null || statusStr === 'verkauft' || statusStr === 'sold',
             format: norm.whatnot?.verkaufsformat || '',
@@ -1201,6 +1211,40 @@ export function updateCsvHistoryEntryCards(userId, entryId, items) {
   return updateCsvHistoryEntry(userId, entryId, { cards: snapshots });
 }
 
+/**
+ * Persists already-sanitized card snapshots (e.g. after assigning Kartentyp / EK / Benötigt in the CSV detail dialog)
+ * and regenerates the stored stream summary CSV content when applicable so downloads always include the latest values.
+ */
+export function updateCsvHistoryCardSnapshots(userId, entryId, snapshots, { getVote = null } = {}) {
+  if (!entryId || !Array.isArray(snapshots) || snapshots.length === 0) return null;
+  const existing = memoryEntries.find((e) => e.id === entryId);
+  if (!existing) return null;
+  const patch = { cards: snapshots };
+  if (existing.actionType === 'stream') {
+    const regenerated = buildStreamSummaryCsv(snapshots, getVote);
+    if (regenerated) patch.csvContent = regenerated;
+  }
+  return updateCsvHistoryEntry(userId, entryId, patch);
+}
+
+/**
+ * Counts how many cards across all stored CSV history entries currently reference each cardTypeId.
+ * @returns {Map<string, number>}
+ */
+export function countCardTypeUsageAcrossHistory(entries = null) {
+  const list = Array.isArray(entries) ? entries : memoryEntries;
+  const counts = new Map();
+  for (const entry of list) {
+    const cards = getCardsForCsvHistoryEntry(entry);
+    for (const c of cards) {
+      if (c && c.cardTypeId) {
+        counts.set(c.cardTypeId, (counts.get(c.cardTypeId) || 0) + 1);
+      }
+    }
+  }
+  return counts;
+}
+
 function escapeSemicolonCsvCell(val) {
   const str = String(val ?? '');
   if (str.includes(';') || str.includes('"') || str.includes('\n') || str.includes('\r')) {
@@ -1234,6 +1278,7 @@ export function buildStreamSummaryCsv(items, getVoteFn = null) {
     'Menge',
     'Verkauft (€)',
     'Benötigt (€)',
+    'Kartentyp',
     'Cardmarket (€)',
     'EK (€)',
     'Preis-Quelle',
@@ -1265,6 +1310,7 @@ export function buildStreamSummaryCsv(items, getVoteFn = null) {
       card.quantity || 1,
       formatCsvDecimal(card.soldPrice),
       formatCsvDecimal(card.neededPrice),
+      card.cardTypeName || '',
       formatCsvDecimal(card.cmPrice ?? card.price),
       formatCsvDecimal(card.buyInPrice),
       sourceLabel,

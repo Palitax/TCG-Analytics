@@ -20,6 +20,8 @@ import {
   recordCsvHistoryEntry,
   updateCsvHistoryEntry,
   updateCsvHistoryEntryCards,
+  updateCsvHistoryCardSnapshots,
+  countCardTypeUsageAcrossHistory,
   saveCompletedStreamToCsvHistory,
   deleteCsvHistoryEntry,
   downloadCsvHistoryEntry,
@@ -40,6 +42,26 @@ import {
   pullCardRatingsFromCloud,
   clearCardRatingsMemory,
 } from './card-ratings.js';
+import {
+  CARD_TYPES_CARD_ID,
+  CARD_TYPES_TCG,
+  loadLocalCardTypes,
+  getCardTypes,
+  getCardTypeById,
+  addCardType,
+  updateCardType,
+  deleteCardType,
+  pullCardTypesFromCloud,
+  clearCardTypesMemory,
+} from './card-types.js';
+import {
+  loadWhatnotSettings,
+  calculateCardTypeBreakEven,
+  evaluateSoldAgainstBreakEven,
+  getTaxModeShortLabel,
+  formatPercent,
+  DEFAULT_INBOUND_SHIPPING_PCT,
+} from './whatnot-calculator.js';
 Chart.register(...registerables);
 
 // WebKit / motion animation safety wrapper
@@ -94,9 +116,11 @@ function isInternalMarkedRecord(item) {
     item.card_id === '__STREAM_QUEUE__' ||
     item.card_id === '__CSV_HISTORY__' ||
     item.card_id === '__CARD_RATINGS__' ||
+    item.card_id === CARD_TYPES_CARD_ID ||
     item.tcg === 'StreamQueue' ||
     item.tcg === 'CsvHistory' ||
-    item.tcg === 'CardRatings'
+    item.tcg === 'CardRatings' ||
+    item.tcg === CARD_TYPES_TCG
   ) {
     return true;
   }
@@ -824,6 +848,7 @@ function loadCachedUserData(userId) {
   try {
     loadLocalCsvHistory(userId);
     loadLocalCardRatings(userId);
+    loadLocalCardTypes(userId);
   } catch (e) {}
 
   try {
@@ -1771,6 +1796,22 @@ async function init() {
       return;
     }
 
+    if (activeDashboardTab === 'card-types') {
+      pullCardTypesFromCloud(currentUser.id).then(() => {
+        updateDashboardTabCounts();
+        const tabContentWrapper = document.getElementById('dashboard-tab-content');
+        if (
+          tabContentWrapper &&
+          currentView === 'dashboard' &&
+          activeDashboardTab === 'card-types' &&
+          !isCsvHistoryInputFocused(tabContentWrapper)
+        ) {
+          renderCardTypesTab(tabContentWrapper);
+        }
+      }).catch(() => {});
+      return;
+    }
+
     if (isBackgroundFetching) return;
     if (Date.now() - lastDataFetchTime < 3000) return;
 
@@ -2229,6 +2270,7 @@ async function navigate(path, pushState = true) {
     pathname === '/bulk-scan' ||
     pathname === '/csv-history' ||
     pathname === '/ratings' ||
+    pathname === '/card-types' ||
     pathname === '/stream-overlay'
   ) {
     if (pathname === '/analytics' || pathname === '/search') {
@@ -2246,6 +2288,9 @@ async function navigate(path, pushState = true) {
     } else if (pathname === '/ratings') {
       activeDashboardTab = 'ratings';
       lastOriginScreen = 'ratings';
+    } else if (pathname === '/card-types') {
+      activeDashboardTab = 'card-types';
+      lastOriginScreen = 'card-types';
     } else if (pathname === '/stream-overlay') {
       activeDashboardTab = 'stream-overlay';
       lastOriginScreen = 'stream-overlay';
@@ -2293,6 +2338,8 @@ async function navigate(path, pushState = true) {
         renderCsvHistoryTab(existingTabWrapper);
       } else if (activeDashboardTab === 'ratings') {
         renderRatingsTab(existingTabWrapper);
+      } else if (activeDashboardTab === 'card-types') {
+        renderCardTypesTab(existingTabWrapper);
       } else if (activeDashboardTab === 'stream-overlay') {
         renderStreamOverlayTab(existingTabWrapper);
       } else {
@@ -2311,7 +2358,8 @@ async function navigate(path, pushState = true) {
         fetchMarkedCards(),
         fetchCollectionCards(),
         pullCsvHistoryFromCloud(currentUser.id),
-        pullCardRatingsFromCloud(currentUser.id)
+        pullCardRatingsFromCloud(currentUser.id),
+        pullCardTypesFromCloud(currentUser.id)
       ]).then(() => {
         lastDataFetchTime = Date.now();
         showLoadingProgress(false);
@@ -2333,6 +2381,10 @@ async function navigate(path, pushState = true) {
             }
           } else if (activeDashboardTab === 'ratings') {
             renderRatingsTab(tabContentWrapper);
+          } else if (activeDashboardTab === 'card-types') {
+            if (!isCsvHistoryInputFocused(tabContentWrapper)) {
+              renderCardTypesTab(tabContentWrapper);
+            }
           } else if (activeDashboardTab === 'stream-overlay') {
             streamOverlayInstance?.render();
           }
@@ -2598,6 +2650,11 @@ function updateDashboardTabCounts() {
     const count = getAllCardRatings().length;
     ratingsLabelNode.textContent = count > 0 ? `Bewertungen (${count})` : 'Bewertungen';
   }
+  const cardTypesLabelNode = document.getElementById('tab-count-card-types');
+  if (cardTypesLabelNode) {
+    const count = getCardTypes().length;
+    cardTypesLabelNode.textContent = count > 0 ? `Kartentypen (${count})` : 'Kartentypen';
+  }
 }
 
 // RENDER: Dashboard Panel
@@ -2614,6 +2671,8 @@ async function renderDashboard(container) {
     activeDashboardTab = 'csv-history';
   } else if (currentHash.includes('ratings')) {
     activeDashboardTab = 'ratings';
+  } else if (currentHash.includes('card-types')) {
+    activeDashboardTab = 'card-types';
   } else if (currentHash.includes('stream-overlay')) {
     activeDashboardTab = 'stream-overlay';
   } else {
@@ -2853,6 +2912,12 @@ async function renderDashboard(container) {
         </svg>
         <span id="tab-count-ratings">${getAllCardRatings().length > 0 ? `Bewertungen (${getAllCardRatings().length})` : 'Bewertungen'}</span>
       </button>
+      <button id="btn-tab-card-types" class="cm-landing-btn ${activeDashboardTab === 'card-types' ? 'active' : ''}">
+        <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" style="width: 14px; height: 14px;" aria-hidden="true">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M7 7h.01M3 11V5a2 2 0 012-2h6l9 9a2 2 0 010 2.828l-5.172 5.172a2 2 0 01-2.828 0L3 11z" />
+        </svg>
+        <span id="tab-count-card-types">${getCardTypes().length > 0 ? `Kartentypen (${getCardTypes().length})` : 'Kartentypen'}</span>
+      </button>
       <button id="btn-tab-stream-overlay" class="cm-landing-btn ${activeDashboardTab === 'stream-overlay' ? 'active' : ''}">
         <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" style="width: 14px; height: 14px;" aria-hidden="true">
           <path stroke-linecap="round" stroke-linejoin="round" d="M12 18h.01M7 21h10a2 2 0 002-2V5a2 2 0 00-2-2H7a2 2 0 00-2 2v14a2 2 0 002 2z" />
@@ -2874,6 +2939,7 @@ async function renderDashboard(container) {
   const btnBulkScan = buttonsSection.querySelector('#btn-tab-bulk-scan');
   const btnCsvHistory = buttonsSection.querySelector('#btn-tab-csv-history');
   const btnRatings = buttonsSection.querySelector('#btn-tab-ratings');
+  const btnCardTypes = buttonsSection.querySelector('#btn-tab-card-types');
   const btnStreamOverlay = buttonsSection.querySelector('#btn-tab-stream-overlay');
 
   const renderActiveTab = async () => {
@@ -2888,6 +2954,8 @@ async function renderDashboard(container) {
       renderCsvHistoryTab(tabContentWrapper);
     } else if (activeDashboardTab === 'ratings') {
       renderRatingsTab(tabContentWrapper);
+    } else if (activeDashboardTab === 'card-types') {
+      renderCardTypesTab(tabContentWrapper);
     } else if (activeDashboardTab === 'stream-overlay') {
       renderStreamOverlayTab(tabContentWrapper);
     } else {
@@ -2917,6 +2985,10 @@ async function renderDashboard(container) {
 
   btnRatings.addEventListener('click', () => {
     navigate('/ratings');
+  });
+
+  btnCardTypes.addEventListener('click', () => {
+    navigate('/card-types');
   });
 
   btnStreamOverlay.addEventListener('click', () => {
@@ -8020,6 +8092,7 @@ function resetStreamQueueState() {
   }
   clearCsvHistoryMemory();
   clearCardRatingsMemory();
+  clearCardTypesMemory();
   if (streamOverlayInstance) {
     streamOverlayInstance.destroy();
     streamOverlayInstance = null;
@@ -8836,8 +8909,8 @@ function renderCsvInlineVoteGroupHtml(card, rowAttrName, rowAttrValue) {
  */
 function openCsvHistoryDetailModal(entryId, options = {}) {
   const allEntries = getCsvHistoryEntries();
-  const entry = allEntries.find((item) => item.id === entryId);
-  if (!entry) {
+  let currentEntry = allEntries.find((item) => item.id === entryId);
+  if (!currentEntry) {
     showToast('CSV-Eintrag nicht gefunden.', 'error');
     return;
   }
@@ -8845,13 +8918,18 @@ function openCsvHistoryDetailModal(entryId, options = {}) {
   if (currentUser?.id && getAllCardRatings().length === 0) {
     loadLocalCardRatings(currentUser.id);
   }
+  if (currentUser?.id && getCardTypes().length === 0) {
+    loadLocalCardTypes(currentUser.id);
+  }
 
   document.querySelectorAll('dialog.csv-detail-dialog').forEach((el) => {
     try { el.close(); } catch {}
     el.remove();
   });
 
-  const allCards = getCardsForCsvHistoryEntry(entry);
+  const allCards = getCardsForCsvHistoryEntry(currentEntry).map((c) => ({ ...c }));
+  const cardTypes = getCardTypes();
+  const whatnotSettings = loadWhatnotSettings();
   const highlightCardKey = options?.highlightCardKey || '';
 
   // Pre-compute cross-CSV history lookup per unique card key in this CSV
@@ -8868,7 +8946,6 @@ function openCsvHistoryDetailModal(entryId, options = {}) {
   const totalUnits = allCards.reduce((sum, c) => sum + (Number(c.quantity) || 1), 0);
   const pricedCards = allCards.filter((c) => (c.cmPrice ?? c.price) !== null && (c.cmPrice ?? c.price) !== undefined);
   const manualCards = allCards.filter((c) => c.priceSource === 'manual' && (c.cmPrice ?? c.price) !== null);
-  const buyInCards = allCards.filter((c) => c.buyInPrice !== null && c.buyInPrice !== undefined);
   const soldCards = allCards.filter((c) => c.soldPrice !== null && c.soldPrice !== undefined);
 
   const totalCmValue = pricedCards.reduce((sum, c) => sum + Number(c.cmPrice ?? c.price) * (Number(c.quantity) || 1), 0);
@@ -8876,13 +8953,13 @@ function openCsvHistoryDetailModal(entryId, options = {}) {
   const avgSoldPrice = soldCards.length > 0 ? totalSoldValue / soldCards.length : null;
   const avgCmPrice = pricedCards.length > 0 ? totalCmValue / pricedCards.reduce((s, c) => s + (Number(c.quantity) || 1), 0) : null;
 
-  const isStream = entry.actionType === 'stream';
-  const isDownload = entry.actionType === 'download';
+  const isStream = currentEntry.actionType === 'stream';
+  const isDownload = currentEntry.actionType === 'download';
   const typePillClass = isStream ? 'is-stream' : isDownload ? 'is-download' : 'is-upload';
   const typePillLabel = isStream ? 'Stream' : isDownload ? 'Heruntergeladen' : 'Hochgeladen';
-  const effectiveDateStr = getCsvEntryDateBadgeText(entry);
-  const uploadedStr = formatGermanDateTime(entry.uploadedAt);
-  const downloadedStr = formatGermanDateTime(entry.downloadedAt);
+  const effectiveDateStr = getCsvEntryDateBadgeText(currentEntry);
+  const uploadedStr = formatGermanDateTime(currentEntry.uploadedAt);
+  const downloadedStr = formatGermanDateTime(currentEntry.downloadedAt);
 
   const computeVoteCounts = () => {
     let up = 0;
@@ -8897,8 +8974,198 @@ function openCsvHistoryDetailModal(entryId, options = {}) {
     return { up, down, unrated };
   };
 
+  const resolveCardNeededInfo = (card) => {
+    const matchedType = card.cardTypeId ? cardTypes.find((t) => t.id === card.cardTypeId) || null : null;
+    const isDeletedType = Boolean(card.cardTypeId && !matchedType);
+    const liveCalc = matchedType
+      ? calculateCardTypeBreakEven(matchedType.ekNet, whatnotSettings, DEFAULT_INBOUND_SHIPPING_PCT)
+      : null;
+
+    const effectiveEk =
+      card.buyInPrice !== null && card.buyInPrice !== undefined
+        ? card.buyInPrice
+        : matchedType
+          ? matchedType.ekNet
+          : null;
+
+    const fallbackCalc =
+      effectiveEk !== null
+        ? calculateCardTypeBreakEven(effectiveEk, whatnotSettings, DEFAULT_INBOUND_SHIPPING_PCT)
+        : null;
+
+    const displayedNeeded =
+      card.neededPrice !== null && card.neededPrice !== undefined
+        ? card.neededPrice
+        : fallbackCalc
+          ? fallbackCalc.neededPrice
+          : null;
+
+    const isStale = Boolean(
+      matchedType &&
+        liveCalc &&
+        displayedNeeded !== null &&
+        (Math.abs(displayedNeeded - liveCalc.neededPrice) >= 0.01 ||
+          (card.buyInPrice !== null && Math.abs(card.buyInPrice - matchedType.ekNet) >= 0.01))
+    );
+
+    const profitEval =
+      card.soldPrice !== null && card.soldPrice !== undefined && effectiveEk !== null
+        ? evaluateSoldAgainstBreakEven(card.soldPrice, effectiveEk, whatnotSettings, DEFAULT_INBOUND_SHIPPING_PCT)
+        : null;
+
+    return {
+      matchedType,
+      isDeletedType,
+      liveCalc,
+      fallbackCalc,
+      effectiveEk,
+      displayedNeeded,
+      isStale,
+      profitEval,
+    };
+  };
+
+  const computeAssignmentStats = () => {
+    let untypedCount = 0;
+    let buyInCount = 0;
+    let assignedCount = 0;
+    let staleCount = 0;
+    let soldWithEkCount = 0;
+    let totalProfit = 0;
+
+    for (const c of allCards) {
+      const hasType = Boolean(c.cardTypeId);
+      const hasEk = c.buyInPrice !== null && c.buyInPrice !== undefined;
+      if (!hasType) untypedCount++;
+      else assignedCount++;
+      if (hasEk) buyInCount++;
+
+      const info = resolveCardNeededInfo(c);
+      if (info.isStale) staleCount++;
+      if (info.profitEval) {
+        soldWithEkCount++;
+        totalProfit += info.profitEval.profit * (Number(c.quantity) || 1);
+      }
+    }
+
+    return {
+      untypedCount,
+      buyInCount,
+      assignedCount,
+      staleCount,
+      soldWithEkCount,
+      totalProfit: Math.round(totalProfit * 100) / 100,
+    };
+  };
+
+  const formatSignedEuro = (val) => {
+    const num = Number(val);
+    if (!Number.isFinite(num)) return '—';
+    const prefix = num > 0 ? '+' : num < 0 ? '−' : '';
+    return `${prefix}${formatBulkEuro(Math.abs(num))}`;
+  };
+
+  const buildSoldKpiSubHtml = (stats) => {
+    if (soldCards.length === 0) {
+      return stats.assignedCount > 0
+        ? `${stats.assignedCount}/${totalCards} Typen zugeordnet`
+        : 'Noch keine Verkaufspreise';
+    }
+    if (stats.soldWithEkCount > 0) {
+      const cls = stats.totalProfit >= 0 ? 'is-pos' : 'is-neg';
+      const glyph = stats.totalProfit >= 0 ? '▲' : '▼';
+      return `Ergebnis <strong class="csv-needed-profit ${cls}">${glyph} ${escapeHtmlText(formatSignedEuro(stats.totalProfit))}</strong> · ${stats.soldWithEkCount}/${soldCards.length} zugeordnet`;
+    }
+    return `Ø ${escapeHtmlText(formatBulkEuro(avgSoldPrice))} pro Karte`;
+  };
+
+  const buildNeededCellInnerHtml = (card, renderIdx) => {
+    const info = resolveCardNeededInfo(card);
+    const breakdownTitle = info.isStale && info.liveCalc
+      ? `Gespeichert: ${formatBulkEuro(info.displayedNeeded)} · Aktuell (${info.matchedType.name}): ${formatBulkEuro(info.liveCalc.neededPrice)} (${formatBreakEvenBreakdownText(info.liveCalc)})`
+      : info.fallbackCalc
+        ? formatBreakEvenBreakdownText(info.fallbackCalc)
+        : 'Kartentyp wählen für automatische Break-Even-Berechnung';
+
+    const priceHtml =
+      info.displayedNeeded !== null
+        ? `<span class="csv-detail-needed-val" title="${escapeHtmlText(breakdownTitle)}">${escapeHtmlText(formatBulkEuro(info.displayedNeeded))}</span>`
+        : `<span class="csv-detail-needed-val is-empty" title="Noch kein Kartentyp zugewiesen">—</span>`;
+
+    const staleDotHtml = info.isStale
+      ? `<span class="csv-needed-stale-dot" title="Typ oder Gebühren geändert – über „Neu berechnen“ aktualisieren" aria-label="Preis veraltet"></span>`
+      : '';
+
+    let profitHtml = '';
+    if (info.profitEval) {
+      const isPos = info.profitEval.profit >= 0;
+      const profitTooltip = `Auszahlung ${formatBulkEuro(info.profitEval.netPayout)} − EK ${formatBulkEuro(info.profitEval.ekNet)} − ${info.profitEval.shippingPct}% Versand ${formatBulkEuro(info.profitEval.shippingCost)}`;
+      profitHtml = `<span class="csv-needed-profit ${isPos ? 'is-pos' : 'is-neg'}" title="${escapeHtmlText(profitTooltip)}">${isPos ? '▲' : '▼'} ${escapeHtmlText(formatSignedEuro(info.profitEval.profit))}</span>`;
+    }
+
+    let controlHtml = '';
+    if (cardTypes.length === 0 && !card.cardTypeId) {
+      controlHtml = `
+        <button type="button" class="csv-type-manage-chip" data-open-card-types="1" title="Im Tab Kartentypen deinen ersten Kartentyp mit EK anlegen">
+          ${card.buyInPrice !== null ? `EK ${escapeHtmlText(formatBulkEuro(card.buyInPrice))} · + Typ` : '+ Typ anlegen'}
+        </button>
+      `;
+    } else {
+      const selectClasses = [
+        'csv-type-select',
+        !card.cardTypeId && card.buyInPrice === null ? 'is-unassigned' : '',
+        info.isDeletedType ? 'is-deleted-type' : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+
+      const deletedOption = info.isDeletedType
+        ? `<option value="__deleted__" selected>${escapeHtmlText(card.cardTypeName || 'Typ')} (gelöscht)</option>`
+        : '';
+
+      const emptyLabel =
+        !card.cardTypeId && card.buyInPrice !== null
+          ? `EK manuell · ${formatBulkEuro(card.buyInPrice)}`
+          : card.cardTypeId
+            ? '— Kein Typ'
+            : 'Typ wählen';
+
+      const typeOptions = cardTypes
+        .map(
+          (t) =>
+            `<option value="${escapeHtmlText(t.id)}" ${card.cardTypeId === t.id ? 'selected' : ''}>${escapeHtmlText(t.name)} · EK ${escapeHtmlText(formatBulkEuro(t.ekNet))}</option>`
+        )
+        .join('');
+
+      controlHtml = `
+        <select
+          class="${selectClasses}"
+          data-card-type-select="${renderIdx}"
+          aria-label="Kartentyp für ${escapeHtmlText(card.name)}"
+          title="Kartentyp zuweisen (Tasten 1–9 für Schnellauswahl, 0 zum Entfernen)"
+        >
+          ${deletedOption}
+          <option value="" ${!card.cardTypeId ? 'selected' : ''}>${escapeHtmlText(emptyLabel)}</option>
+          ${typeOptions}
+          <option value="__manage__">Kartentypen verwalten…</option>
+        </select>
+      `;
+    }
+
+    return `
+      <div class="csv-detail-needed-wrap">
+        <div class="csv-needed-top-line">
+          ${priceHtml}
+          ${staleDotHtml}
+          ${profitHtml}
+        </div>
+        ${controlHtml}
+      </div>
+    `;
+  };
+
   let modalSearch = '';
-  let modalFilter = 'all'; // 'all' | 'sold' | 'unrated' | 'up' | 'down' | 'manual' | 'buyin'
+  let modalFilter = 'all'; // 'all' | 'sold' | 'untyped' | 'unrated' | 'up' | 'down' | 'manual' | 'buyin'
   let modalSort = 'idx'; // 'idx' | 'sold-desc' | 'price-desc' | 'price-asc' | 'name-asc'
   const expandedRowKeys = new Set();
   if (highlightCardKey) {
@@ -8906,6 +9173,7 @@ function openCsvHistoryDetailModal(entryId, options = {}) {
   }
 
   const initialVotes = computeVoteCounts();
+  const initialAssignStats = computeAssignmentStats();
 
   const dialog = document.createElement('dialog');
   dialog.className = 'csv-detail-dialog';
@@ -8917,21 +9185,21 @@ function openCsvHistoryDetailModal(entryId, options = {}) {
       <header class="csv-detail-header">
         <div class="csv-detail-header-info">
           <div class="csv-detail-title-row">
-            <h1 id="csv-detail-dialog-title" class="csv-detail-title">${escapeHtmlText(entry.displayName)}</h1>
+            <h1 id="csv-detail-dialog-title" class="csv-detail-title">${escapeHtmlText(currentEntry.displayName)}</h1>
             <span class="csv-type-pill ${typePillClass}">${typePillLabel}</span>
-            <span class="csv-source-pill">${escapeHtmlText(entry.sourceType)}</span>
+            <span class="csv-source-pill">${escapeHtmlText(currentEntry.sourceType)}</span>
             ${
-              entry.customDate
-                ? `<span class="csv-assigned-date-badge">${escapeHtmlText(formatGermanDateOnly(entry.customDate))}</span>`
+              currentEntry.customDate
+                ? `<span class="csv-assigned-date-badge">${escapeHtmlText(formatGermanDateOnly(currentEntry.customDate))}</span>`
                 : ''
             }
           </div>
           <div class="csv-detail-meta-line">
-            <span>Datei: <code>${escapeHtmlText(entry.fileName)}</code></span>
+            <span>Datei: <code>${escapeHtmlText(currentEntry.fileName)}</code></span>
             <span aria-hidden="true">·</span>
             <span>Stand: ${escapeHtmlText(effectiveDateStr)}</span>
             ${
-              entry.uploadedAt && entry.downloadedAt
+              currentEntry.uploadedAt && currentEntry.downloadedAt
                 ? `<span aria-hidden="true">·</span><span>Upload: ${escapeHtmlText(uploadedStr)} · Export: ${escapeHtmlText(downloadedStr)}</span>`
                 : ''
             }
@@ -8960,11 +9228,7 @@ function openCsvHistoryDetailModal(entryId, options = {}) {
           <div class="csv-detail-kpi is-accent">
             <span class="bulk-kpi-eyebrow">${soldCards.length > 0 ? 'Verkauft (Umsatz)' : 'Verkauft'}</span>
             <span class="bulk-kpi-value ${soldCards.length > 0 ? 'is-success' : ''}">${soldCards.length > 0 ? formatBulkEuro(totalSoldValue) : '—'}</span>
-            <span class="bulk-kpi-sub">${
-              avgSoldPrice !== null
-                ? `Ø ${formatBulkEuro(avgSoldPrice)} pro Karte`
-                : 'Noch keine Verkaufspreise'
-            }</span>
+            <span class="bulk-kpi-sub" id="csv-detail-kpi-sold-sub">${buildSoldKpiSubHtml(initialAssignStats)}</span>
           </div>
           <div class="csv-detail-kpi">
             <span class="bulk-kpi-eyebrow">Cardmarket gesamt</span>
@@ -9002,6 +9266,10 @@ function openCsvHistoryDetailModal(entryId, options = {}) {
                 `
                 : ''
             }
+            <button type="button" class="bulk-filter-pill" data-detail-filter="untyped" aria-pressed="false">
+              <span>Ohne Typ</span>
+              <span class="bulk-filter-count" id="csv-detail-filter-untyped-count">${initialAssignStats.untypedCount}</span>
+            </button>
             <button type="button" class="bulk-filter-pill" data-detail-filter="unrated" aria-pressed="false">
               <span>Unbewertet</span>
               <span class="bulk-filter-count" id="csv-detail-filter-unrated-count">${initialVotes.unrated}</span>
@@ -9024,16 +9292,10 @@ function openCsvHistoryDetailModal(entryId, options = {}) {
                 `
                 : ''
             }
-            ${
-              buyInCards.length > 0
-                ? `
-                  <button type="button" class="bulk-filter-pill" data-detail-filter="buyin" aria-pressed="false">
-                    <span>Mit EK</span>
-                    <span class="bulk-filter-count">${buyInCards.length}</span>
-                  </button>
-                `
-                : ''
-            }
+            <button type="button" class="bulk-filter-pill" data-detail-filter="buyin" aria-pressed="false" id="csv-detail-filter-buyin-pill" ${initialAssignStats.buyInCount === 0 ? 'hidden' : ''}>
+              <span>Mit EK</span>
+              <span class="bulk-filter-count" id="csv-detail-filter-buyin-count">${initialAssignStats.buyInCount}</span>
+            </button>
           </div>
 
           <div class="csv-detail-search-sort">
@@ -9041,7 +9303,7 @@ function openCsvHistoryDetailModal(entryId, options = {}) {
               type="search"
               id="csv-detail-search-input"
               class="history-search-input csv-detail-search-input"
-              placeholder="Karte, Code oder Set filtern..."
+              placeholder="Karte, Code, Set oder Typ filtern..."
               aria-label="Karten in dieser CSV durchsuchen"
               autofocus
             />
@@ -9060,11 +9322,28 @@ function openCsvHistoryDetailModal(entryId, options = {}) {
 
       <footer class="csv-detail-footer">
         <span class="csv-detail-footer-hint" id="csv-detail-count-hint">
-          ${totalCards} Karten · Gut/Schlecht synchronisiert direkt mit Bewertungen &amp; Kenzo Tool
+          ${totalCards} Karten · Tasten 1–9 weisen im Fokus direkt einen Kartentyp zu
         </span>
         <div class="csv-detail-footer-actions">
+          <div class="csv-detail-bulk-type-bar" id="csv-detail-bulk-type-bar" hidden>
+            <select id="csv-detail-bulk-type-select" class="csv-type-select csv-detail-bulk-type-select" aria-label="Kartentyp für sichtbare Karten wählen">
+              <option value="">Typ für sichtbare…</option>
+              ${cardTypes
+                .map(
+                  (t) =>
+                    `<option value="${escapeHtmlText(t.id)}">${escapeHtmlText(t.name)} · EK ${escapeHtmlText(formatBulkEuro(t.ekNet))}</option>`
+                )
+                .join('')}
+            </select>
+            <button type="button" class="shadcn-btn shadcn-btn-secondary csv-mini-btn" id="btn-csv-detail-bulk-apply">
+              Anwenden
+            </button>
+          </div>
+          <button type="button" class="shadcn-btn shadcn-btn-secondary csv-mini-btn" id="btn-csv-detail-recalc" ${initialAssignStats.staleCount === 0 ? 'hidden' : ''}>
+            Neu berechnen (${initialAssignStats.staleCount})
+          </button>
           ${
-            entry.hasContent
+            currentEntry.hasContent
               ? `
                 <button type="button" class="shadcn-btn shadcn-btn-secondary csv-mini-btn" id="btn-csv-detail-download">
                   <svg width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
@@ -9091,6 +9370,19 @@ function openCsvHistoryDetailModal(entryId, options = {}) {
 
   const tableHost = dialog.querySelector('#csv-detail-table-host');
   const countHint = dialog.querySelector('#csv-detail-count-hint');
+  const bulkTypeBar = dialog.querySelector('#csv-detail-bulk-type-bar');
+  const bulkTypeSelect = dialog.querySelector('#csv-detail-bulk-type-select');
+  const bulkApplyBtn = dialog.querySelector('#btn-csv-detail-bulk-apply');
+  const recalcBtn = dialog.querySelector('#btn-csv-detail-recalc');
+
+  function persistCardsSnapshot() {
+    const updated = updateCsvHistoryCardSnapshots(currentUser?.id, currentEntry.id, allCards, {
+      getVote: (c) => getCardVote(toRatingCardFromSnapshot(c)),
+    });
+    if (updated) {
+      currentEntry = updated;
+    }
+  }
 
   function syncVoteStatsUi() {
     const counts = computeVoteCounts();
@@ -9113,6 +9405,54 @@ function openCsvHistoryDetailModal(entryId, options = {}) {
     if (downBadge) downBadge.textContent = String(counts.down);
   }
 
+  function syncAssignmentStatsUi() {
+    const stats = computeAssignmentStats();
+    const soldSub = dialog.querySelector('#csv-detail-kpi-sold-sub');
+    if (soldSub) soldSub.innerHTML = buildSoldKpiSubHtml(stats);
+
+    const untypedBadge = dialog.querySelector('#csv-detail-filter-untyped-count');
+    if (untypedBadge) untypedBadge.textContent = String(stats.untypedCount);
+
+    const buyInPill = dialog.querySelector('#csv-detail-filter-buyin-pill');
+    const buyInBadge = dialog.querySelector('#csv-detail-filter-buyin-count');
+    if (buyInBadge) buyInBadge.textContent = String(stats.buyInCount);
+    if (buyInPill) buyInPill.hidden = stats.buyInCount === 0;
+
+    if (recalcBtn) {
+      recalcBtn.hidden = stats.staleCount === 0;
+      recalcBtn.textContent = `Neu berechnen (${stats.staleCount})`;
+    }
+  }
+
+  function syncBulkTypeBarUi() {
+    if (!bulkTypeBar || !bulkApplyBtn) return;
+    const isFiltered = modalFilter !== 'all' || modalSearch.trim().length > 0;
+    const showBulk = cardTypes.length > 0 && visibleCardByIndex.length > 0 && isFiltered;
+    bulkTypeBar.hidden = !showBulk;
+    if (showBulk) {
+      bulkApplyBtn.textContent = `Auf ${visibleCardByIndex.length} anwenden`;
+    }
+  }
+
+  function applyCardTypeToCard(card, typeId) {
+    if (!card) return false;
+    if (!typeId) {
+      card.cardTypeId = '';
+      card.cardTypeName = '';
+      card.buyInPrice = null;
+      card.neededPrice = null;
+      return true;
+    }
+    const matched = cardTypes.find((t) => t.id === typeId);
+    if (!matched) return false;
+    const calc = calculateCardTypeBreakEven(matched.ekNet, whatnotSettings, DEFAULT_INBOUND_SHIPPING_PCT);
+    card.cardTypeId = matched.id;
+    card.cardTypeName = matched.name;
+    card.buyInPrice = matched.ekNet;
+    card.neededPrice = calc ? calc.neededPrice : null;
+    return true;
+  }
+
   let visibleCardByIndex = [];
 
   function renderDetailTable({ preserveScroll = false } = {}) {
@@ -9129,6 +9469,7 @@ function openCsvHistoryDetailModal(entryId, options = {}) {
           <p>Für diesen älteren Verlaufseintrag ist kein CSV-Inhalt oder Karten-Snapshot mehr hinterlegt.</p>
         </div>
       `;
+      syncBulkTypeBarUi();
       return;
     }
 
@@ -9136,6 +9477,7 @@ function openCsvHistoryDetailModal(entryId, options = {}) {
     let visible = allCards.filter((card) => {
       const vote = getCardVote(toRatingCardFromSnapshot(card));
       if (modalFilter === 'sold' && card.soldPrice === null && !card.isSold) return false;
+      if (modalFilter === 'untyped' && Boolean(card.cardTypeId)) return false;
       if (modalFilter === 'unrated' && vote !== null) return false;
       if (modalFilter === 'up' && vote !== 'up') return false;
       if (modalFilter === 'down' && vote !== 'down') return false;
@@ -9152,6 +9494,7 @@ function openCsvHistoryDetailModal(entryId, options = {}) {
         card.language,
         card.filterInfo,
         card.format,
+        card.cardTypeName,
         String(card.idx),
       ]
         .join(' ')
@@ -9172,11 +9515,14 @@ function openCsvHistoryDetailModal(entryId, options = {}) {
     }
 
     visibleCardByIndex = visible;
+    syncBulkTypeBarUi();
 
     if (countHint) {
       countHint.textContent =
         visible.length === totalCards
-          ? `${totalCards} Karten · Gut/Schlecht synchronisiert direkt mit Bewertungen & Kenzo Tool`
+          ? cardTypes.length > 0
+            ? `${totalCards} Karten · Tasten 1–9 weisen im Fokus direkt einen Kartentyp zu`
+            : `${totalCards} Karten · Gut/Schlecht synchronisiert direkt mit Bewertungen & Kenzo Tool`
           : `${visible.length} von ${totalCards} Karten angezeigt`;
     }
 
@@ -9219,17 +9565,12 @@ function openCsvHistoryDetailModal(entryId, options = {}) {
             ? formatCsvHistoryDeltaBadge(card.soldPrice, cmVal)
             : '';
 
-        const neededCellHtml =
-          card.neededPrice !== null && card.neededPrice !== undefined
-            ? `<span class="csv-detail-needed-val">${escapeHtmlText(formatBulkEuro(card.neededPrice))}</span>`
-            : `<span class="csv-needed-placeholder" title="Wird später anhand EK-Preis &amp; Gebühren berechnet">Folgt</span>`;
-
         let timelineSubRow = '';
         if (isExpanded) {
           const timelineItemsHtml = historyList
             .map((occ, occIdx) => {
               const olderOcc = historyList.slice(occIdx + 1).find((o) => o.price !== null) || null;
-              const isCurrentEntry = occ.entryId === entry.id;
+              const isCurrentEntry = occ.entryId === currentEntry.id;
               const dateText = occ.customDate
                 ? formatGermanDateOnly(occ.customDate)
                 : formatGermanDateTime(occ.effectiveIsoDate);
@@ -9323,15 +9664,8 @@ function openCsvHistoryDetailModal(entryId, options = {}) {
                     : ''
               }
             </td>
-            <td class="csv-detail-col-needed">
-              <div class="csv-detail-needed-wrap">
-                ${neededCellHtml}
-                ${
-                  card.buyInPrice !== null
-                    ? `<span class="csv-detail-ek-pill">EK ${escapeHtmlText(formatBulkEuro(card.buyInPrice))}</span>`
-                    : ''
-                }
-              </div>
+            <td class="csv-detail-col-needed" data-needed-cell="${renderIdx}">
+              ${buildNeededCellInnerHtml(card, renderIdx)}
             </td>
             <td class="csv-detail-col-price">
               <div class="csv-detail-price-wrap">
@@ -9371,7 +9705,7 @@ function openCsvHistoryDetailModal(entryId, options = {}) {
       <div tabindex="0" role="region" aria-labelledby="csv-detail-table-caption" class="csv-detail-table-wrap">
         <table class="csv-detail-table">
           <caption id="csv-detail-table-caption" class="sr-only">
-            Karten, Verkaufspreise, Cardmarket-Preise und Bewertungen in ${escapeHtmlText(entry.displayName)}
+            Karten, Verkaufspreise, benötigte Break-Even-Preise, Cardmarket-Preise und Bewertungen in ${escapeHtmlText(currentEntry.displayName)}
           </caption>
           <thead>
             <tr>
@@ -9404,30 +9738,102 @@ function openCsvHistoryDetailModal(entryId, options = {}) {
     }
   }
 
+  // Targeted single-cell patch (zero focus loss)
+  function assignTypeAndPatchRow(renderIdx, typeId, { advanceFocus = true } = {}) {
+    const card = visibleCardByIndex[renderIdx];
+    if (!card) return;
+    if (typeId === '__manage__') {
+      dialog.close();
+      navigate('/card-types');
+      return;
+    }
+    if (typeId === '__deleted__') return;
+
+    const changed = applyCardTypeToCard(card, typeId);
+    if (!changed) return;
+
+    persistCardsSnapshot();
+    syncAssignmentStatsUi();
+
+    const cell = tableHost?.querySelector(`[data-needed-cell="${renderIdx}"]`);
+    if (cell) {
+      cell.innerHTML = buildNeededCellInnerHtml(card, renderIdx);
+    }
+
+    if (advanceFocus) {
+      const nextSelect =
+        tableHost?.querySelector(`[data-card-type-select="${renderIdx + 1}"]`) ||
+        tableHost?.querySelector(`[data-card-type-select="${renderIdx}"]`);
+      if (nextSelect) {
+        nextSelect.focus();
+      }
+    }
+  }
+
   // Event bindings inside dialog
   dialog.querySelector('#btn-csv-detail-close-top')?.addEventListener('click', () => dialog.close());
   dialog.querySelector('#btn-csv-detail-close-bottom')?.addEventListener('click', () => dialog.close());
 
   dialog.querySelector('#btn-csv-detail-download')?.addEventListener('click', () => {
-    if (downloadCsvHistoryEntry(entry)) {
-      showToast(`"${entry.displayName}" wird heruntergeladen...`);
+    if (downloadCsvHistoryEntry(currentEntry)) {
+      showToast(`"${currentEntry.displayName}" wird heruntergeladen...`);
     } else {
       showToast('CSV-Inhalt nicht verfügbar.', 'error');
     }
   });
 
   dialog.querySelector('#btn-csv-detail-bulk')?.addEventListener('click', () => {
-    if (!entry.csvContent) {
+    if (!currentEntry.csvContent) {
       showToast('CSV-Inhalt nicht verfügbar.', 'error');
       return;
     }
     pendingBulkCsvImport = {
-      csvText: entry.csvContent,
-      fileName: entry.fileName,
-      uploadedAt: entry.uploadedAt || entry.createdAt,
+      csvText: currentEntry.csvContent,
+      fileName: currentEntry.fileName,
+      uploadedAt: currentEntry.uploadedAt || currentEntry.createdAt,
     };
     dialog.close();
     navigate('/bulk-scan');
+  });
+
+  bulkApplyBtn?.addEventListener('click', () => {
+    const chosenId = bulkTypeSelect?.value || '';
+    if (!chosenId) {
+      showToast('Bitte zuerst einen Kartentyp auswählen.', 'error');
+      bulkTypeSelect?.focus();
+      return;
+    }
+    let updatedCount = 0;
+    for (const card of visibleCardByIndex) {
+      if (applyCardTypeToCard(card, chosenId)) updatedCount++;
+    }
+    if (updatedCount > 0) {
+      persistCardsSnapshot();
+      syncAssignmentStatsUi();
+      renderDetailTable({ preserveScroll: true });
+      const t = cardTypes.find((x) => x.id === chosenId);
+      showToast(`„${t?.name || 'Typ'}“ auf ${updatedCount} ${updatedCount === 1 ? 'Karte' : 'Karten'} angewendet.`);
+    }
+  });
+
+  recalcBtn?.addEventListener('click', () => {
+    let recalcCount = 0;
+    for (const card of allCards) {
+      if (!card.cardTypeId) continue;
+      const info = resolveCardNeededInfo(card);
+      if (info.isStale && info.matchedType && info.liveCalc) {
+        card.cardTypeName = info.matchedType.name;
+        card.buyInPrice = info.matchedType.ekNet;
+        card.neededPrice = info.liveCalc.neededPrice;
+        recalcCount++;
+      }
+    }
+    if (recalcCount > 0) {
+      persistCardsSnapshot();
+      syncAssignmentStatsUi();
+      renderDetailTable({ preserveScroll: true });
+      showToast(`${recalcCount} ${recalcCount === 1 ? 'Karte' : 'Karten'} mit aktuellen EK- & Gebührenwerten neu berechnet.`);
+    }
   });
 
   dialog.querySelectorAll('[data-detail-filter]').forEach((btn) => {
@@ -9452,7 +9858,44 @@ function openCsvHistoryDetailModal(entryId, options = {}) {
     renderDetailTable();
   });
 
+  tableHost?.addEventListener('change', (e) => {
+    const selectEl = e.target.closest('[data-card-type-select]');
+    if (!selectEl) return;
+    const renderIdx = parseInt(selectEl.getAttribute('data-card-type-select') || '-1', 10);
+    if (renderIdx < 0) return;
+    assignTypeAndPatchRow(renderIdx, selectEl.value, { advanceFocus: true });
+  });
+
+  tableHost?.addEventListener('keydown', (e) => {
+    if (e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
+    if (e.key < '0' || e.key > '9') return;
+    const targetTag = (e.target?.tagName || '').toLowerCase();
+    if (targetTag === 'input' || targetTag === 'textarea') return;
+    const row = e.target.closest('tr[data-visible-idx]');
+    if (!row) return;
+    const renderIdx = parseInt(row.getAttribute('data-visible-idx') || '-1', 10);
+    if (renderIdx < 0) return;
+
+    if (e.key === '0') {
+      e.preventDefault();
+      assignTypeAndPatchRow(renderIdx, '', { advanceFocus: true });
+      return;
+    }
+    const typeIdx = parseInt(e.key, 10) - 1;
+    if (typeIdx >= 0 && typeIdx < cardTypes.length) {
+      e.preventDefault();
+      assignTypeAndPatchRow(renderIdx, cardTypes[typeIdx].id, { advanceFocus: true });
+    }
+  });
+
   tableHost?.addEventListener('click', (e) => {
+    const openTypesBtn = e.target.closest('[data-open-card-types]');
+    if (openTypesBtn) {
+      dialog.close();
+      navigate('/card-types');
+      return;
+    }
+
     const voteBtn = e.target.closest('[data-csv-vote]');
     if (voteBtn) {
       const vote = voteBtn.getAttribute('data-csv-vote');
@@ -10637,6 +11080,573 @@ function renderRatingsTab(container) {
         showToast(`Bewertung für "${entry.nameDe}" entfernt.`);
       }
     });
+  }
+}
+
+let cardTypesSearchQuery = '';
+let editingCardTypeId = null;
+let confirmDeleteCardTypeId = null;
+
+function formatBreakEvenBreakdownText(calc) {
+  if (!calc) return '';
+  const parts = [
+    `EK ${formatBulkEuro(calc.ekNet)}`,
+    `Versand ${formatBulkEuro(calc.shippingCost)} (${calc.shippingPct}%)`,
+    `Gebühren ${formatBulkEuro(calc.totalFees)}`,
+  ];
+  if (calc.salesTax > 0) {
+    parts.push(`Steuer ${formatBulkEuro(calc.salesTax)}`);
+  }
+  if (calc.extraFixedCost > 0) {
+    parts.push(`Fix ${formatBulkEuro(calc.extraFixedCost)}`);
+  }
+  return parts.join(' + ');
+}
+
+// RENDER: Kartentypen Tab (/card-types)
+function renderCardTypesTab(container, { focusCreateName = false } = {}) {
+  container.innerHTML = '';
+
+  if (currentUser?.id && getCardTypes().length === 0) {
+    loadLocalCardTypes(currentUser.id);
+  }
+
+  const allTypes = getCardTypes();
+  const whatnotSettings = loadWhatnotSettings();
+  const usageMap = countCardTypeUsageAcrossHistory();
+
+  const totalFeePct = Math.round((whatnotSettings.commissionPct + whatnotSettings.processingPct) * 100) / 100;
+  const feeVatSuffix = whatnotSettings.feeVatPct > 0 ? ` (+${formatPercent(whatnotSettings.feeVatPct)} USt)` : '';
+  const feesSummaryText = `${formatPercent(totalFeePct)} + ${formatBulkEuro(whatnotSettings.processingFixed)}${feeVatSuffix}`;
+  const taxSummaryText = getTaxModeShortLabel(whatnotSettings);
+
+  const q = (cardTypesSearchQuery || '').trim().toLowerCase();
+  const filteredTypes = allTypes.filter((t) => {
+    if (!q) return true;
+    return t.name.toLowerCase().includes(q) || formatBulkEuro(t.ekNet).toLowerCase().includes(q);
+  });
+
+  const wrapper = document.createElement('div');
+  wrapper.className = 'dashboard-content card-types-view';
+  wrapper.innerHTML = `
+    <div class="glass-panel bulk-scan-container">
+      <div class="history-header-row">
+        <div>
+          <h2 class="history-section-title">
+            <svg style="width: 22px; height: 22px; color: #f4f4f5;" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M7 7h.01M3 11V5a2 2 0 012-2h6l9 9a2 2 0 010 2.828l-5.172 5.172a2 2 0 01-2.828 0L3 11z" />
+            </svg>
+            Kartentypen &amp; Einkaufspreis
+          </h2>
+          <p class="history-section-subtitle">
+            EK netto je Kartentyp hinterlegen – <strong>Benötigt</strong> berechnet automatisch deinen Whatnot Break-Even inkl. ${DEFAULT_INBOUND_SHIPPING_PCT}% Versand auf EK, Gebühren &amp; Steuer.
+          </p>
+        </div>
+        <div class="history-header-actions">
+          <span class="ct-count-pill" id="ct-total-count-pill">${allTypes.length} ${allTypes.length === 1 ? 'Typ' : 'Typen'}</span>
+          <button type="button" class="shadcn-btn shadcn-btn-secondary" id="btn-ct-sync">
+            <svg style="width: 14px; height: 14px;" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+            </svg>
+            Aktualisieren
+          </button>
+        </div>
+      </div>
+
+      <div class="ct-info-strip" aria-label="Aktive Kalkulationsbasis">
+        <div class="ct-info-segments">
+          <div class="ct-info-segment">
+            <span class="ct-info-eyebrow">Gebühren</span>
+            <span class="ct-info-value">${escapeHtmlText(feesSummaryText)}</span>
+          </div>
+          <div class="ct-info-segment">
+            <span class="ct-info-eyebrow">Steuer</span>
+            <span class="ct-info-value">${escapeHtmlText(taxSummaryText)}</span>
+          </div>
+          <div class="ct-info-segment">
+            <span class="ct-info-eyebrow">Versand</span>
+            <span class="ct-info-value">${DEFAULT_INBOUND_SHIPPING_PCT}% auf EK netto</span>
+          </div>
+          ${
+            whatnotSettings.extraFixedCost > 0
+              ? `
+                <div class="ct-info-segment">
+                  <span class="ct-info-eyebrow">Extra Fix</span>
+                  <span class="ct-info-value">${escapeHtmlText(formatBulkEuro(whatnotSettings.extraFixedCost))}</span>
+                </div>
+              `
+              : ''
+          }
+        </div>
+        <button type="button" class="ct-info-link-btn" id="btn-ct-open-fee-settings">
+          Gebühren ändern →
+        </button>
+      </div>
+
+      <form class="ct-create-card" id="ct-create-form" novalidate aria-label="Neuen Kartentyp anlegen">
+        <div class="ct-create-grid">
+          <div class="ct-field">
+            <label for="ct-create-name" class="ct-field-label">Kartentyp</label>
+            <input
+              type="text"
+              id="ct-create-name"
+              name="name"
+              class="ct-input"
+              placeholder="z. B. AR, SAR, RR 1500 Yen"
+              maxlength="80"
+              autocomplete="off"
+              autocorrect="off"
+              spellcheck="false"
+              enterkeyhint="next"
+              aria-describedby="ct-create-name-error"
+              required
+            />
+            <span id="ct-create-name-error" class="ct-field-error" aria-live="polite"></span>
+          </div>
+
+          <div class="ct-field">
+            <label for="ct-create-ek" class="ct-field-label">EK netto (€)</label>
+            <div class="ct-currency-wrap">
+              <input
+                type="text"
+                id="ct-create-ek"
+                name="ekNet"
+                class="ct-input"
+                inputmode="decimal"
+                placeholder="0,00"
+                autocomplete="off"
+                enterkeyhint="done"
+                aria-describedby="ct-create-ek-error"
+                required
+              />
+              <span class="ct-currency-suffix" aria-hidden="true">€</span>
+            </div>
+            <span id="ct-create-ek-error" class="ct-field-error" aria-live="polite"></span>
+          </div>
+
+          <div class="ct-preview-box" aria-live="polite">
+            <span class="ct-preview-eyebrow">Benötigt (Break-Even)</span>
+            <span class="ct-preview-val is-empty" id="ct-create-preview-val">—</span>
+          </div>
+
+          <div class="ct-submit-wrap">
+            <button type="submit" class="shadcn-btn shadcn-btn-primary ct-submit-btn" id="btn-ct-create-submit">
+              Hinzufügen
+            </button>
+          </div>
+        </div>
+        <div class="ct-breakdown-line" id="ct-create-breakdown">
+          Gib EK netto ein, um deinen Mindestpreis inkl. ${DEFAULT_INBOUND_SHIPPING_PCT}% Versand, Gebühren &amp; Steuer live zu sehen.
+        </div>
+      </form>
+
+      ${
+        allTypes.length >= 4
+          ? `
+            <search class="ct-search-row">
+              <input
+                type="search"
+                id="ct-search-input"
+                class="history-search-input"
+                placeholder="Kartentyp oder EK suchen (z. B. RR, SAR)..."
+                value="${escapeHtmlText(cardTypesSearchQuery)}"
+                aria-label="Kartentypen durchsuchen"
+              />
+            </search>
+          `
+          : ''
+      }
+
+      ${
+        allTypes.length === 0
+          ? `
+            <div class="history-empty-state">
+              <svg style="width: 44px; height: 44px; color: #71717a; opacity: 0.75; margin: 0 auto 12px; display: block;" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M7 7h.01M3 11V5a2 2 0 012-2h6l9 9a2 2 0 010 2.828l-5.172 5.172a2 2 0 01-2.828 0L3 11z" />
+              </svg>
+              <h3>Noch keine Kartentypen angelegt</h3>
+              <p>
+                Lege oben deinen ersten Kartentyp mit EK netto an (z. B. <strong>AR</strong>, <strong>SAR</strong> oder <strong>RR 1500 Yen</strong>). Danach kannst du ihn in der CSV-Detailansicht direkt in der Spalte <strong>Benötigt</strong> auswählen.
+              </p>
+            </div>
+          `
+          : filteredTypes.length === 0
+            ? `
+              <div class="history-empty-state">
+                <h3>Keine passenden Kartentypen</h3>
+                <p>Passe den Suchbegriff an, um deine angelegten Kartentypen anzuzeigen.</p>
+              </div>
+            `
+            : `
+              <div class="ct-table-wrap" role="region" aria-label="Liste der Kartentypen">
+                <table class="ct-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Kartentyp</th>
+                      <th scope="col" class="is-num">EK netto</th>
+                      <th scope="col" class="is-num">Versand ${DEFAULT_INBOUND_SHIPPING_PCT}%</th>
+                      <th scope="col" class="is-num">Benötigt</th>
+                      <th scope="col" class="is-num">Nutzung</th>
+                      <th scope="col" class="is-num">Aktionen</th>
+                    </tr>
+                  </thead>
+                  <tbody id="ct-table-body">
+                    ${filteredTypes
+                      .map((type) => {
+                        const calc = calculateCardTypeBreakEven(type.ekNet, whatnotSettings, DEFAULT_INBOUND_SHIPPING_PCT);
+                        const usage = usageMap.get(type.id) || 0;
+                        const isEditing = editingCardTypeId === type.id;
+                        const isConfirmDelete = confirmDeleteCardTypeId === type.id;
+                        const breakdownTooltip = calc ? formatBreakEvenBreakdownText(calc) : 'Gebühren zu hoch';
+
+                        if (isEditing) {
+                          const ekStr = Number(type.ekNet).toFixed(2).replace('.', ',');
+                          return `
+                            <tr class="ct-row is-editing" data-ct-id="${escapeHtmlText(type.id)}">
+                              <th scope="row">
+                                <input
+                                  type="text"
+                                  class="ct-input ct-edit-input"
+                                  data-ct-edit-name="${escapeHtmlText(type.id)}"
+                                  value="${escapeHtmlText(type.name)}"
+                                  maxlength="80"
+                                  autocomplete="off"
+                                  aria-label="Kartentyp bearbeiten"
+                                />
+                                <div class="ct-edit-error-msg" data-ct-edit-error="${escapeHtmlText(type.id)}" aria-live="polite"></div>
+                              </th>
+                              <td class="is-num">
+                                <div class="ct-currency-wrap ct-edit-ek-wrap">
+                                  <input
+                                    type="text"
+                                    class="ct-input ct-edit-input"
+                                    data-ct-edit-ek="${escapeHtmlText(type.id)}"
+                                    inputmode="decimal"
+                                    value="${escapeHtmlText(ekStr)}"
+                                    autocomplete="off"
+                                    aria-label="EK netto in Euro bearbeiten"
+                                  />
+                                  <span class="ct-currency-suffix" aria-hidden="true">€</span>
+                                </div>
+                              </td>
+                              <td class="is-num">
+                                <span class="ct-ship-val" data-ct-edit-ship="${escapeHtmlText(type.id)}">${calc ? escapeHtmlText(formatBulkEuro(calc.shippingCost)) : '—'}</span>
+                              </td>
+                              <td class="is-num">
+                                <span class="ct-needed-val" data-ct-edit-needed="${escapeHtmlText(type.id)}">${calc ? escapeHtmlText(formatBulkEuro(calc.neededPrice)) : '—'}</span>
+                              </td>
+                              <td class="is-num">
+                                <span class="ct-usage-val ${usage === 0 ? 'is-empty' : ''}">${usage > 0 ? `${usage} ${usage === 1 ? 'Karte' : 'Karten'}` : '—'}</span>
+                              </td>
+                              <td class="is-num">
+                                <div class="ct-row-actions">
+                                  <button type="button" class="shadcn-btn shadcn-btn-primary csv-mini-btn" data-ct-action="save-edit" data-ct-id="${escapeHtmlText(type.id)}">Speichern</button>
+                                  <button type="button" class="shadcn-btn shadcn-btn-secondary csv-mini-btn" data-ct-action="cancel-edit" data-ct-id="${escapeHtmlText(type.id)}">Abbrechen</button>
+                                </div>
+                              </td>
+                            </tr>
+                          `;
+                        }
+
+                        if (isConfirmDelete) {
+                          return `
+                            <tr class="ct-row is-confirm-delete" data-ct-id="${escapeHtmlText(type.id)}">
+                              <th scope="row"><span class="ct-name-text">${escapeHtmlText(type.name)}</span></th>
+                              <td class="is-num"><span class="ct-ek-val">${escapeHtmlText(formatBulkEuro(type.ekNet))}</span></td>
+                              <td class="is-num"><span class="ct-ship-val">${calc ? escapeHtmlText(formatBulkEuro(calc.shippingCost)) : '—'}</span></td>
+                              <td class="is-num"><span class="ct-needed-val">${calc ? escapeHtmlText(formatBulkEuro(calc.neededPrice)) : '—'}</span></td>
+                              <td class="is-num"><span class="ct-usage-val ${usage === 0 ? 'is-empty' : ''}">${usage > 0 ? `${usage} ${usage === 1 ? 'Karte' : 'Karten'}` : '—'}</span></td>
+                              <td class="is-num">
+                                <div class="ct-delete-confirm-wrap">
+                                  <div class="ct-delete-confirm-row">
+                                    <span class="ct-delete-confirm-label">Löschen?</span>
+                                    <button type="button" class="shadcn-btn shadcn-btn-secondary csv-mini-btn csv-btn-danger" data-ct-action="confirm-delete" data-ct-id="${escapeHtmlText(type.id)}">Ja</button>
+                                    <button type="button" class="shadcn-btn shadcn-btn-secondary csv-mini-btn" data-ct-action="cancel-delete" data-ct-id="${escapeHtmlText(type.id)}">Abbrechen</button>
+                                  </div>
+                                  ${
+                                    usage > 0
+                                      ? `<span class="ct-delete-usage-hint">${usage} ${usage === 1 ? 'Karte behält' : 'Karten behalten'} den gespeicherten Preis</span>`
+                                      : ''
+                                  }
+                                </div>
+                              </td>
+                            </tr>
+                          `;
+                        }
+
+                        return `
+                          <tr class="ct-row" data-ct-id="${escapeHtmlText(type.id)}">
+                            <th scope="row"><span class="ct-name-text">${escapeHtmlText(type.name)}</span></th>
+                            <td class="is-num"><span class="ct-ek-val">${escapeHtmlText(formatBulkEuro(type.ekNet))}</span></td>
+                            <td class="is-num"><span class="ct-ship-val">${calc ? escapeHtmlText(formatBulkEuro(calc.shippingCost)) : '—'}</span></td>
+                            <td class="is-num">
+                              <span class="ct-needed-val" title="${escapeHtmlText(breakdownTooltip)}">
+                                ${calc ? escapeHtmlText(formatBulkEuro(calc.neededPrice)) : '—'}
+                              </span>
+                            </td>
+                            <td class="is-num">
+                              <span class="ct-usage-val ${usage === 0 ? 'is-empty' : ''}">
+                                ${usage > 0 ? `${usage} ${usage === 1 ? 'Karte' : 'Karten'}` : '—'}
+                              </span>
+                            </td>
+                            <td class="is-num">
+                              <div class="ct-row-actions">
+                                <button type="button" class="ct-icon-btn" data-ct-action="edit" data-ct-id="${escapeHtmlText(type.id)}" title="Kartentyp bearbeiten" aria-label="${escapeHtmlText(type.name)} bearbeiten">
+                                  <svg width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
+                                  </svg>
+                                </button>
+                                <button type="button" class="ct-icon-btn is-danger" data-ct-action="delete" data-ct-id="${escapeHtmlText(type.id)}" title="Kartentyp löschen" aria-label="${escapeHtmlText(type.name)} löschen">
+                                  <svg width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                                  </svg>
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        `;
+                      })
+                      .join('')}
+                  </tbody>
+                </table>
+              </div>
+            `
+      }
+    </div>
+  `;
+
+  container.appendChild(wrapper);
+
+  // Sync button
+  wrapper.querySelector('#btn-ct-sync')?.addEventListener('click', async () => {
+    const btn = wrapper.querySelector('#btn-ct-sync');
+    if (btn) btn.disabled = true;
+    try {
+      await pullCardTypesFromCloud(currentUser?.id);
+      updateDashboardTabCounts();
+      renderCardTypesTab(container);
+      showToast('Kartentypen aktualisiert.');
+    } catch {
+      showToast('Synchronisierung fehlgeschlagen.', 'error');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+
+  // Fee settings link -> Stream Overlay
+  wrapper.querySelector('#btn-ct-open-fee-settings')?.addEventListener('click', () => {
+    navigate('/stream-overlay');
+    showToast('Öffne im Stream Overlay die Gebühren-Einstellungen (Zahnrad).');
+  });
+
+  // Create form interactions + live break-even preview
+  const createForm = wrapper.querySelector('#ct-create-form');
+  const nameInput = wrapper.querySelector('#ct-create-name');
+  const ekInput = wrapper.querySelector('#ct-create-ek');
+  const nameErrEl = wrapper.querySelector('#ct-create-name-error');
+  const ekErrEl = wrapper.querySelector('#ct-create-ek-error');
+  const previewValEl = wrapper.querySelector('#ct-create-preview-val');
+  const breakdownEl = wrapper.querySelector('#ct-create-breakdown');
+
+  const clearCreateErrors = (field = 'all') => {
+    if (field === 'all' || field === 'name') {
+      if (nameInput) nameInput.removeAttribute('aria-invalid');
+      if (nameErrEl) nameErrEl.textContent = '';
+    }
+    if (field === 'all' || field === 'ek') {
+      if (ekInput) ekInput.removeAttribute('aria-invalid');
+      if (ekErrEl) ekErrEl.textContent = '';
+    }
+  };
+
+  const updateCreatePreview = () => {
+    if (!previewValEl || !breakdownEl || !ekInput) return;
+    const raw = ekInput.value.trim();
+    if (!raw) {
+      previewValEl.textContent = '—';
+      previewValEl.className = 'ct-preview-val is-empty';
+      breakdownEl.textContent = `Gib EK netto ein, um deinen Mindestpreis inkl. ${DEFAULT_INBOUND_SHIPPING_PCT}% Versand, Gebühren & Steuer live zu sehen.`;
+      return;
+    }
+    const calc = calculateCardTypeBreakEven(raw, whatnotSettings, DEFAULT_INBOUND_SHIPPING_PCT);
+    if (!calc) {
+      const normalized = raw.replace(/[€\s]/g, '').replace(',', '.');
+      const num = parseFloat(normalized);
+      if (Number.isFinite(num) && num > 0) {
+        previewValEl.textContent = '—';
+        previewValEl.className = 'ct-preview-val is-error';
+        breakdownEl.textContent = 'Gebühren & Steuer zu hoch – bitte Whatnot-Einstellungen prüfen.';
+      } else {
+        previewValEl.textContent = '—';
+        previewValEl.className = 'ct-preview-val is-empty';
+        breakdownEl.textContent = 'Bitte gültigen Betrag > 0,00 € eingeben (z. B. 4,50).';
+      }
+      return;
+    }
+    previewValEl.textContent = formatBulkEuro(calc.neededPrice);
+    previewValEl.className = 'ct-preview-val';
+    breakdownEl.textContent = formatBreakEvenBreakdownText(calc);
+  };
+
+  nameInput?.addEventListener('input', () => clearCreateErrors('name'));
+  nameInput?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.isComposing && ekInput && !ekInput.value.trim()) {
+      e.preventDefault();
+      ekInput.focus();
+    }
+  });
+
+  ekInput?.addEventListener('input', () => {
+    clearCreateErrors('ek');
+    updateCreatePreview();
+  });
+
+  createForm?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    clearCreateErrors('all');
+    const res = addCardType(currentUser?.id, {
+      name: nameInput?.value || '',
+      ekNet: ekInput?.value || '',
+    });
+    if (!res.ok) {
+      if (res.field === 'ek') {
+        ekInput?.setAttribute('aria-invalid', 'true');
+        if (ekErrEl) ekErrEl.textContent = res.error;
+        ekInput?.focus();
+      } else {
+        nameInput?.setAttribute('aria-invalid', 'true');
+        if (nameErrEl) nameErrEl.textContent = res.error;
+        nameInput?.focus();
+      }
+      return;
+    }
+    editingCardTypeId = null;
+    confirmDeleteCardTypeId = null;
+    updateDashboardTabCounts();
+    renderCardTypesTab(container, { focusCreateName: true });
+    showToast(`Kartentyp „${res.entry.name}“ (${formatBulkEuro(res.entry.ekNet)}) angelegt.`);
+  });
+
+  // Search filter
+  const searchInput = wrapper.querySelector('#ct-search-input');
+  searchInput?.addEventListener('input', (e) => {
+    cardTypesSearchQuery = e.target.value || '';
+    const pos = e.target.selectionStart;
+    renderCardTypesTab(container);
+    const nextSearch = container.querySelector('#ct-search-input');
+    if (nextSearch) {
+      nextSearch.focus();
+      if (typeof pos === 'number') {
+        try { nextSearch.setSelectionRange(pos, pos); } catch {}
+      }
+    }
+  });
+
+  // Table row actions (edit / save / cancel / delete / confirm-delete)
+  const tbody = wrapper.querySelector('#ct-table-body');
+  const commitInlineEdit = (id) => {
+    const editNameEl = tbody?.querySelector(`[data-ct-edit-name="${CSS.escape(id)}"]`);
+    const editEkEl = tbody?.querySelector(`[data-ct-edit-ek="${CSS.escape(id)}"]`);
+    const editErrEl = tbody?.querySelector(`[data-ct-edit-error="${CSS.escape(id)}"]`);
+    const res = updateCardType(currentUser?.id, id, {
+      name: editNameEl?.value || '',
+      ekNet: editEkEl?.value || '',
+    });
+    if (!res.ok) {
+      if (editErrEl) editErrEl.textContent = res.error;
+      if (res.field === 'ek') {
+        editEkEl?.setAttribute('aria-invalid', 'true');
+        editEkEl?.focus();
+      } else {
+        editNameEl?.setAttribute('aria-invalid', 'true');
+        editNameEl?.focus();
+      }
+      return;
+    }
+    editingCardTypeId = null;
+    updateDashboardTabCounts();
+    renderCardTypesTab(container);
+    showToast(`Kartentyp „${res.entry.name}“ gespeichert.`);
+  };
+
+  tbody?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-ct-action]');
+    if (!btn) return;
+    const action = btn.getAttribute('data-ct-action');
+    const id = btn.getAttribute('data-ct-id');
+    if (!id) return;
+
+    if (action === 'edit') {
+      confirmDeleteCardTypeId = null;
+      editingCardTypeId = id;
+      renderCardTypesTab(container);
+      const inp = container.querySelector(`[data-ct-edit-name="${CSS.escape(id)}"]`);
+      if (inp) {
+        inp.focus();
+        inp.select();
+      }
+    } else if (action === 'cancel-edit') {
+      editingCardTypeId = null;
+      renderCardTypesTab(container);
+    } else if (action === 'save-edit') {
+      commitInlineEdit(id);
+    } else if (action === 'delete') {
+      editingCardTypeId = null;
+      confirmDeleteCardTypeId = id;
+      renderCardTypesTab(container);
+    } else if (action === 'cancel-delete') {
+      confirmDeleteCardTypeId = null;
+      renderCardTypesTab(container);
+    } else if (action === 'confirm-delete') {
+      const res = deleteCardType(currentUser?.id, id);
+      confirmDeleteCardTypeId = null;
+      updateDashboardTabCounts();
+      renderCardTypesTab(container);
+      if (res.ok && res.removed) {
+        showToast(`Kartentyp „${res.removed.name}“ gelöscht.`);
+      }
+    }
+  });
+
+  // Live preview & Enter/Escape inside inline edit row
+  if (editingCardTypeId && tbody) {
+    const editId = editingCardTypeId;
+    const editNameEl = tbody.querySelector(`[data-ct-edit-name="${CSS.escape(editId)}"]`);
+    const editEkEl = tbody.querySelector(`[data-ct-edit-ek="${CSS.escape(editId)}"]`);
+    const editShipEl = tbody.querySelector(`[data-ct-edit-ship="${CSS.escape(editId)}"]`);
+    const editNeededEl = tbody.querySelector(`[data-ct-edit-needed="${CSS.escape(editId)}"]`);
+    const editErrEl = tbody.querySelector(`[data-ct-edit-error="${CSS.escape(editId)}"]`);
+
+    const handleEditKey = (e) => {
+      if (e.isComposing) return;
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        commitInlineEdit(editId);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        editingCardTypeId = null;
+        renderCardTypesTab(container);
+      }
+    };
+
+    editNameEl?.addEventListener('keydown', handleEditKey);
+    editNameEl?.addEventListener('input', () => {
+      editNameEl.removeAttribute('aria-invalid');
+      if (editErrEl) editErrEl.textContent = '';
+    });
+
+    editEkEl?.addEventListener('keydown', handleEditKey);
+    editEkEl?.addEventListener('input', () => {
+      editEkEl.removeAttribute('aria-invalid');
+      if (editErrEl) editErrEl.textContent = '';
+      const calc = calculateCardTypeBreakEven(editEkEl.value, whatnotSettings, DEFAULT_INBOUND_SHIPPING_PCT);
+      if (editShipEl) editShipEl.textContent = calc ? formatBulkEuro(calc.shippingCost) : '—';
+      if (editNeededEl) editNeededEl.textContent = calc ? formatBulkEuro(calc.neededPrice) : '—';
+    });
+  }
+
+  if (focusCreateName && nameInput) {
+    requestAnimationFrame(() => nameInput.focus());
   }
 }
 

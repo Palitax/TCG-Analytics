@@ -236,6 +236,113 @@ export function calculateMinWhatnotPrice(targetNet, rawSettings = DEFAULT_WHATNO
   return Math.ceil(rawMin * 100 - 1e-9) / 100;
 }
 
+export const DEFAULT_INBOUND_SHIPPING_PCT = 3;
+
+/**
+ * Calculates the exact Whatnot break-even selling price ("Benötigt") for a card's net purchase price (EK netto),
+ * including inbound shipping (default 3% of EK netto), Whatnot commission & payment processing fees,
+ * optional VAT on fees, extra fixed costs, and German sales tax (Standard 19% USt, §25a margin VAT, or §19 0%).
+ *
+ * For §25a margin VAT, inbound shipping (s * EK) does NOT reduce the taxable margin — only EK itself does:
+ *   Net(P) = P * (1 - rFee) - fFee - (P - EK) * (t / (1 + t)) = EK * (1 + s)
+ *   => P = (EK * (1 / (1 + t) + s) + fFee) / (1 / (1 + t) - rFee)
+ */
+export function calculateCardTypeBreakEven(
+  ekNetRaw,
+  rawSettings = null,
+  shippingPctRaw = DEFAULT_INBOUND_SHIPPING_PCT
+) {
+  const settings = normalizeWhatnotSettings(rawSettings || loadWhatnotSettings());
+  const ekNet = parseLocalizedNumber(ekNetRaw);
+  if (ekNet === null || !Number.isFinite(ekNet) || ekNet <= 0) return null;
+
+  const shippingPctParsed = parseLocalizedNumber(shippingPctRaw);
+  const shippingPct =
+    shippingPctParsed !== null && Number.isFinite(shippingPctParsed) && shippingPctParsed >= 0
+      ? shippingPctParsed
+      : DEFAULT_INBOUND_SHIPPING_PCT;
+
+  const s = shippingPct / 100;
+  const shippingCostExact = ekNet * s;
+  const landedCostExact = ekNet + shippingCostExact;
+
+  const feeMultiplier = 1 + settings.feeVatPct / 100;
+  const rFee = ((settings.commissionPct + settings.processingPct) / 100) * feeMultiplier;
+  const fFee = settings.processingFixed * feeMultiplier + settings.extraFixedCost;
+  const t = settings.taxRatePct / 100;
+
+  let rawMin = null;
+  if (settings.taxMode === 'standard_vat' && t > 0) {
+    const denom = 1 / (1 + t) - rFee;
+    if (denom <= 0.01) return null;
+    rawMin = (landedCostExact + fFee) / denom;
+  } else if (settings.taxMode === 'margin_vat' && t > 0) {
+    const denom = 1 / (1 + t) - rFee;
+    if (denom <= 0.01) return null;
+    rawMin = (ekNet * (1 / (1 + t) + s) + fFee) / denom;
+  } else {
+    const denom = 1 - rFee;
+    if (denom <= 0.01) return null;
+    rawMin = (landedCostExact + fFee) / denom;
+  }
+
+  if (!Number.isFinite(rawMin) || rawMin <= 0) return null;
+  const neededPrice = Math.ceil(rawMin * 100 - 1e-9) / 100;
+  const atNeeded = evaluateWhatnotSale(neededPrice, ekNet, settings);
+
+  return {
+    ekNet: Math.round(ekNet * 100) / 100,
+    shippingPct,
+    shippingCost: Math.round(shippingCostExact * 100) / 100,
+    landedCost: Math.round(landedCostExact * 100) / 100,
+    neededPrice,
+    totalFees: atNeeded ? Math.round(atNeeded.totalFees * 100) / 100 : 0,
+    salesTax: atNeeded ? Math.round(atNeeded.salesTax * 100) / 100 : 0,
+    extraFixedCost: settings.extraFixedCost,
+    netPayoutAtNeeded: atNeeded ? Math.round(atNeeded.netPayout * 100) / 100 : 0,
+    settings,
+  };
+}
+
+/**
+ * Evaluates actual net profit/loss of a sold card after Whatnot fees, taxes, EK netto, and inbound shipping (3%).
+ */
+export function evaluateSoldAgainstBreakEven(
+  soldPriceRaw,
+  ekNetRaw,
+  rawSettings = null,
+  shippingPctRaw = DEFAULT_INBOUND_SHIPPING_PCT
+) {
+  const settings = normalizeWhatnotSettings(rawSettings || loadWhatnotSettings());
+  const soldPrice = parseLocalizedNumber(soldPriceRaw);
+  const ekNet = parseLocalizedNumber(ekNetRaw);
+  if (soldPrice === null || !Number.isFinite(soldPrice) || soldPrice < 0) return null;
+  if (ekNet === null || !Number.isFinite(ekNet) || ekNet <= 0) return null;
+
+  const shippingPctParsed = parseLocalizedNumber(shippingPctRaw);
+  const shippingPct =
+    shippingPctParsed !== null && Number.isFinite(shippingPctParsed) && shippingPctParsed >= 0
+      ? shippingPctParsed
+      : DEFAULT_INBOUND_SHIPPING_PCT;
+
+  const evalRes = evaluateWhatnotSale(soldPrice, ekNet, settings);
+  if (!evalRes) return null;
+
+  const shippingCostExact = ekNet * (shippingPct / 100);
+  const profitExact = evalRes.netPayout - ekNet - shippingCostExact;
+
+  return {
+    soldPrice: Math.round(soldPrice * 100) / 100,
+    ekNet: Math.round(ekNet * 100) / 100,
+    shippingPct,
+    shippingCost: Math.round(shippingCostExact * 100) / 100,
+    totalFees: Math.round(evalRes.totalFees * 100) / 100,
+    salesTax: Math.round(evalRes.salesTax * 100) / 100,
+    netPayout: Math.round(evalRes.netPayout * 100) / 100,
+    profit: Math.round(profitExact * 100) / 100,
+  };
+}
+
 export function getTaxModeShortLabel(settings) {
   const s = normalizeWhatnotSettings(settings);
   if (s.taxMode === 'standard_vat') return `${formatPercent(s.taxRatePct)} USt`;

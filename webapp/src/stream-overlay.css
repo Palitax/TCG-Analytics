@@ -8,6 +8,7 @@
   --theme-surface: #121215;
   --theme-card-hover: #27272a;
   --theme-border: rgba(255, 255, 255, 0.08);
+  --theme-border-muted: rgba(255, 255, 255, 0.05);
   --theme-border-hover: rgba(255, 255, 255, 0.18);
   --theme-text: #f4f4f5;
   --theme-muted: #a1a1aa;
@@ -5138,6 +5139,632 @@ dialog.csv-detail-img-dialog::backdrop {
   border-color: rgba(168, 85, 247, 0.65);
 }
 
+/* ==========================================================================
+   Kartentypen Tab (/card-types) & CSV Benötigt Inline Selector
+   ========================================================================== */
+
+.ct-count-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--theme-border);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--theme-muted);
+  font-size: 0.75rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.ct-info-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  margin-bottom: 16px;
+  background: var(--theme-surface);
+  border: 1px solid var(--theme-border);
+  border-radius: var(--theme-radius-lg);
+}
+
+.ct-info-segments {
+  display: flex;
+  align-items: stretch;
+  flex-wrap: wrap;
+  gap: 0;
+  min-width: 0;
+}
+
+.ct-info-segment {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-inline: 14px;
+  border-inline-start: 1px solid var(--theme-border);
+}
+
+.ct-info-segment:first-child {
+  padding-inline-start: 0;
+  border-inline-start: none;
+}
+
+.ct-info-eyebrow {
+  font-size: 0.65rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--theme-subtle);
+}
+
+.ct-info-value {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--theme-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.ct-info-link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 10px;
+  border-radius: var(--theme-radius);
+  border: 1px solid var(--theme-border);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--theme-muted);
+  font-family: inherit;
+  font-size: 0.775rem;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.ct-info-link-btn:hover {
+  background: var(--theme-card-hover);
+  border-color: var(--theme-border-hover);
+  color: #ffffff;
+}
+
+.ct-info-link-btn:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.4);
+  outline-offset: 2px;
+}
+
+.ct-create-card {
+  padding: 16px;
+  margin-bottom: 18px;
+  background: var(--theme-card);
+  border: 1px solid var(--theme-border);
+  border-radius: var(--theme-radius-lg);
+}
+
+.ct-create-grid {
+  display: grid;
+  grid-template-columns: minmax(180px, 1fr) 150px minmax(150px, auto) auto;
+  gap: 12px;
+  align-items: start;
+}
+
+.ct-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.ct-field-label {
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--theme-muted);
+}
+
+.ct-input {
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 12px;
+  border-radius: var(--theme-radius);
+  border: 1px solid var(--theme-border-hover);
+  background: #09090b;
+  color: #ffffff;
+  font-family: inherit;
+  font-size: 0.875rem;
+  font-weight: 500;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.ct-input::placeholder {
+  color: var(--theme-subtle);
+  font-weight: 400;
+}
+
+.ct-input:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.35);
+  outline-offset: 1px;
+  border-color: rgba(255, 255, 255, 0.4);
+}
+
+.ct-input[aria-invalid="true"] {
+  border-color: var(--theme-danger);
+}
+
+.ct-currency-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.ct-currency-wrap .ct-input {
+  padding-inline-end: 28px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.ct-currency-suffix {
+  position: absolute;
+  inset-inline-end: 10px;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--theme-subtle);
+  pointer-events: none;
+}
+
+.ct-field-error {
+  min-height: 16px;
+  font-size: 0.72rem;
+  line-height: 1.35;
+  color: #f87171;
+}
+
+.ct-preview-box {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  justify-content: center;
+  min-height: 62px;
+  padding: 6px 12px;
+  border-radius: var(--theme-radius);
+  border: 1px solid var(--theme-border);
+  background: #09090b;
+}
+
+.ct-preview-eyebrow {
+  font-size: 0.65rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--theme-subtle);
+}
+
+.ct-preview-val {
+  font-size: 1.25rem;
+  font-weight: 700;
+  line-height: 1.25;
+  color: #ffffff;
+  font-variant-numeric: tabular-nums;
+}
+
+.ct-preview-val.is-empty {
+  color: #52525b;
+}
+
+.ct-preview-val.is-error {
+  color: #f87171;
+  font-size: 0.9rem;
+}
+
+.ct-submit-wrap {
+  display: flex;
+  align-items: flex-end;
+  padding-top: 21px;
+}
+
+.ct-submit-btn {
+  min-height: 40px;
+  white-space: nowrap;
+}
+
+.ct-breakdown-line {
+  margin-top: 8px;
+  font-size: 0.72rem;
+  color: var(--theme-subtle);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+}
+
+.ct-search-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.ct-table-wrap {
+  overflow: auto;
+  max-inline-size: 100%;
+  border: 1px solid var(--theme-border);
+  border-radius: var(--theme-radius-lg);
+  background: #09090b;
+  container-type: inline-size;
+}
+
+.ct-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  text-align: left;
+  --ct-label-name: "Kartentyp";
+  --ct-label-ek: "EK netto";
+  --ct-label-ship: "Versand 3%";
+  --ct-label-needed: "Benötigt";
+  --ct-label-usage: "Nutzung";
+  --ct-label-actions: "Aktionen";
+}
+
+.ct-table thead {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 2;
+  background: #18181b;
+}
+
+.ct-table thead th {
+  padding: 10px 14px;
+  font-size: 0.6875rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #a1a1aa;
+  border-bottom: 1px solid var(--theme-border);
+  white-space: nowrap;
+}
+
+.ct-table th.is-num,
+.ct-table td.is-num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.ct-row > td,
+.ct-row > th {
+  padding: 11px 14px;
+  border-bottom: 1px solid var(--theme-border-muted);
+  vertical-align: middle;
+  font-weight: 400;
+  font-size: 0.875rem;
+}
+
+.ct-row:last-child > td,
+.ct-row:last-child > th {
+  border-bottom: none;
+}
+
+.ct-row:hover {
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.ct-row.is-editing {
+  background: #18181b;
+}
+
+.ct-row.is-confirm-delete {
+  background: rgba(239, 68, 68, 0.07);
+}
+
+.ct-name-text {
+  font-weight: 600;
+  color: #ffffff;
+  word-break: break-word;
+}
+
+.ct-ek-val {
+  color: var(--theme-text);
+  font-weight: 500;
+}
+
+.ct-ship-val {
+  color: var(--theme-subtle);
+  font-size: 0.8125rem;
+}
+
+.ct-needed-val {
+  font-weight: 700;
+  color: #ffffff;
+  font-size: 0.9375rem;
+}
+
+.ct-usage-val {
+  color: var(--theme-muted);
+  font-size: 0.8125rem;
+}
+
+.ct-usage-val.is-empty {
+  color: #52525b;
+}
+
+.ct-row-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.ct-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 7px;
+  border: 1px solid var(--theme-border);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--theme-muted);
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.ct-icon-btn:hover {
+  background: var(--theme-card-hover);
+  border-color: var(--theme-border-hover);
+  color: #ffffff;
+}
+
+.ct-icon-btn.is-danger:hover {
+  background: rgba(239, 68, 68, 0.14);
+  border-color: rgba(239, 68, 68, 0.45);
+  color: #f87171;
+}
+
+.ct-icon-btn:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.4);
+  outline-offset: 1px;
+}
+
+.ct-edit-input {
+  min-height: 34px;
+  padding: 5px 9px;
+  font-size: 0.84rem;
+}
+
+.ct-edit-ek-wrap {
+  max-width: 118px;
+  margin-inline-start: auto;
+}
+
+.ct-edit-error-msg {
+  margin-top: 4px;
+  font-size: 0.72rem;
+  color: #f87171;
+  text-align: left;
+}
+
+.ct-delete-confirm-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 5px;
+}
+
+.ct-delete-confirm-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ct-delete-confirm-label {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: #fca5a5;
+}
+
+.ct-delete-usage-hint {
+  font-size: 0.7rem;
+  color: var(--theme-muted);
+  text-align: right;
+}
+
+/* CSV Detail Dialog — Upgraded Benötigt Cell */
+.csv-detail-col-needed {
+  min-width: 162px;
+}
+
+.csv-needed-top-line {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.csv-detail-needed-val.is-empty {
+  color: #52525b;
+  font-weight: 500;
+}
+
+.csv-needed-stale-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #f59e0b;
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+
+.csv-needed-profit {
+  font-size: 0.72rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.csv-needed-profit.is-pos {
+  color: #4ade80;
+}
+
+.csv-needed-profit.is-neg {
+  color: #f87171;
+}
+
+.csv-type-select {
+  appearance: none;
+  -webkit-appearance: none;
+  height: 28px;
+  max-width: 158px;
+  padding: 0 22px 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--theme-border-hover);
+  background-color: #18181b;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 24 24' fill='none' stroke='%23a1a1aa' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 7px center;
+  color: #e4e4e7;
+  font-family: inherit;
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+}
+
+.csv-type-select:hover {
+  border-color: rgba(255, 255, 255, 0.34);
+  background-color: #27272a;
+}
+
+.csv-type-select:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.42);
+  outline-offset: 1px;
+}
+
+.csv-type-select.is-unassigned {
+  border-style: dashed;
+  border-color: rgba(255, 255, 255, 0.2);
+  background-color: rgba(255, 255, 255, 0.025);
+  color: #a1a1aa;
+}
+
+.csv-type-select.is-deleted-type {
+  color: #71717a;
+  border-color: rgba(255, 255, 255, 0.12);
+}
+
+.csv-type-manage-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px dashed rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.03);
+  color: #a1a1aa;
+  font-family: inherit;
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.csv-type-manage-chip:hover {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.38);
+  color: #ffffff;
+}
+
+.csv-detail-bulk-type-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.csv-detail-bulk-type-select {
+  height: 32px;
+  padding: 0 24px 0 9px;
+  max-width: 190px;
+  font-size: 0.76rem;
+}
+
+@container (width < 680px) {
+  .ct-table,
+  .ct-table thead,
+  .ct-table tbody,
+  .ct-table tr,
+  .ct-table th,
+  .ct-table td {
+    display: block;
+  }
+
+  .ct-table thead {
+    display: none;
+  }
+
+  .ct-row {
+    border-bottom: 1px solid var(--theme-border);
+    padding: 12px;
+  }
+
+  .ct-row > td,
+  .ct-row > th {
+    padding: 4px 0;
+    border-bottom: none;
+    text-align: left !important;
+  }
+
+  .ct-row > td::before {
+    display: inline-block;
+    min-width: 96px;
+    font-size: 0.68rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: #71717a;
+    margin-inline-end: 8px;
+  }
+
+  .ct-row > td:nth-child(2)::before { content: var(--ct-label-ek); }
+  .ct-row > td:nth-child(3)::before { content: var(--ct-label-ship); }
+  .ct-row > td:nth-child(4)::before { content: var(--ct-label-needed); }
+  .ct-row > td:nth-child(5)::before { content: var(--ct-label-usage); }
+  .ct-row > td:nth-child(6)::before { content: none; }
+
+  .ct-edit-ek-wrap {
+    max-width: none;
+    margin-inline-start: 0;
+  }
+
+  .ct-row-actions,
+  .ct-delete-confirm-wrap {
+    justify-content: flex-start;
+    align-items: flex-start;
+    margin-top: 6px;
+  }
+}
+
+@container (width < 780px) {
+  .csv-type-select {
+    width: 100%;
+    max-width: none;
+    height: 44px;
+    font-size: 16px;
+  }
+
+  .csv-type-manage-chip {
+    min-height: 44px;
+    font-size: 0.84rem;
+  }
+}
+
 @media (pointer: coarse) {
   .so-vote-btn,
   .so-list-vote-btn,
@@ -5149,18 +5776,26 @@ dialog.csv-detail-img-dialog::backdrop {
   .csv-card-occ-chip,
   .csv-vote-btn,
   .ratings-subtab,
-  .rating-action-btn {
+  .rating-action-btn,
+  .ct-icon-btn,
+  .ct-info-link-btn,
+  .ct-submit-btn,
+  .csv-type-select,
+  .csv-type-manage-chip {
     min-height: 44px;
   }
   .so-list-vote-btn,
-  .csv-detail-close-btn {
+  .csv-detail-close-btn,
+  .ct-icon-btn {
     width: 44px;
     height: 44px;
   }
   .history-search-input,
   .csv-rename-input,
   .csv-detail-sort-select,
-  .so-finish-input {
+  .so-finish-input,
+  .ct-input,
+  .csv-type-select {
     font-size: 16px;
     min-height: 44px;
   }
@@ -5181,5 +5816,27 @@ dialog.csv-detail-img-dialog::backdrop {
   }
   .csv-card-history-price-summary {
     align-items: flex-start;
+  }
+  .ct-create-grid {
+    grid-template-columns: 1fr;
+  }
+  .ct-submit-wrap {
+    padding-top: 0;
+  }
+  .ct-submit-btn {
+    width: 100%;
+  }
+  .ct-preview-box {
+    align-items: flex-start;
+  }
+  .ct-info-segments {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px 14px;
+    width: 100%;
+  }
+  .ct-info-segment {
+    padding-inline: 0;
+    border-inline-start: none;
   }
 }
