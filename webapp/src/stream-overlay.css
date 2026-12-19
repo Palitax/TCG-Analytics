@@ -3859,21 +3859,1057 @@ dialog.so-fees-dialog::backdrop {
   background: rgba(239, 68, 68, 0.12);
 }
 
+/* ==========================================================================
+   CSV History — Inspectable Cards, View Switcher, Detail <dialog> & Card History
+   ========================================================================== */
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.csv-view-mode-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.csv-view-mode-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--theme-surface);
+  border: 1px solid var(--theme-border);
+}
+
+.csv-view-mode-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 12px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #a1a1aa;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.csv-view-mode-btn:hover {
+  color: #f4f4f5;
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.csv-view-mode-btn.active {
+  background: #27272a;
+  color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+.csv-history-card.is-inspectable {
+  cursor: pointer;
+}
+
+.csv-history-card.is-inspectable:hover {
+  background: rgba(255, 255, 255, 0.03);
+  border-color: rgba(255, 255, 255, 0.22);
+}
+
+.csv-dblclick-hint {
+  margin-left: 6px;
+  color: #71717a;
+  font-size: 0.72rem;
+}
+
+.csv-history-card.is-inspectable:hover .csv-dblclick-hint {
+  color: #a1a1aa;
+}
+
+.csv-value-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #f4f4f5;
+}
+
+.csv-price-source-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 0.675rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.csv-price-source-pill.is-manual {
+  background: rgba(245, 158, 11, 0.15);
+  border: 1px solid rgba(245, 158, 11, 0.34);
+  color: #fbbf24;
+}
+
+.csv-price-source-pill.is-cm {
+  background: rgba(34, 197, 94, 0.13);
+  border: 1px solid rgba(34, 197, 94, 0.3);
+  color: #4ade80;
+}
+
+.csv-price-source-pill.is-csv {
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--theme-border);
+  color: #d4d4d8;
+}
+
+.csv-delta-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.csv-delta-pill.is-up {
+  background: rgba(34, 197, 94, 0.14);
+  border: 1px solid rgba(34, 197, 94, 0.3);
+  color: #4ade80;
+}
+
+.csv-delta-pill.is-down {
+  background: rgba(239, 68, 68, 0.14);
+  border: 1px solid rgba(239, 68, 68, 0.3);
+  color: #f87171;
+}
+
+.csv-delta-pill.is-flat {
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--theme-border);
+  color: #a1a1aa;
+}
+
+.csv-preview-chip-price {
+  margin-left: 4px;
+  color: #e4e4e7;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.csv-preview-chip.is-clickable {
+  cursor: pointer;
+  font-family: inherit;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.csv-preview-chip.is-clickable:hover {
+  background: rgba(255, 255, 255, 0.1);
+  border-color: var(--theme-border-hover);
+  color: #ffffff;
+}
+
+/* Native Modal <dialog> for CSV Per-Card Price Detail */
+dialog.csv-detail-dialog {
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: var(--theme-radius-xl);
+  background: #121215;
+  color: var(--theme-text);
+  width: min(1060px, calc(100vw - 24px));
+  max-height: min(92dvh, 880px);
+  margin: auto;
+  box-shadow: 0 32px 72px rgba(0, 0, 0, 0.88);
+  overflow: hidden;
+}
+
+dialog.csv-detail-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+dialog.csv-detail-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.csv-detail-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.8);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.csv-detail-shell {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: inherit;
+  height: 100%;
+}
+
+.csv-detail-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 18px 20px 14px;
+  background: #18181b;
+  border-bottom: 1px solid var(--theme-border);
+  flex-shrink: 0;
+}
+
+.csv-detail-header-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.csv-detail-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.csv-detail-title {
+  font-size: 1.15rem;
+  font-weight: 700;
+  color: #ffffff;
+  margin: 0;
+  letter-spacing: -0.015em;
+  line-height: 1.3;
+  word-break: break-word;
+}
+
+.csv-detail-meta-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+  font-size: 0.775rem;
+  color: #a1a1aa;
+}
+
+.csv-detail-meta-line code {
+  color: #d4d4d8;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.74rem;
+}
+
+.csv-detail-close-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  border: 1px solid var(--theme-border);
+  background: rgba(255, 255, 255, 0.04);
+  color: #a1a1aa;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.csv-detail-close-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+  border-color: var(--theme-border-hover);
+  color: #ffffff;
+}
+
+.csv-detail-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px 20px;
+  min-height: 0;
+  flex: 1;
+  overflow: hidden;
+}
+
+.csv-detail-kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.csv-detail-kpi {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 11px 13px;
+  border-radius: var(--theme-radius-lg);
+  background: #18181b;
+  border: 1px solid var(--theme-border);
+}
+
+.csv-detail-kpi.is-accent {
+  border-color: rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.csv-detail-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+.csv-detail-search-sort {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 260px;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+
+.csv-detail-search-input {
+  flex: 1 1 180px;
+  max-width: 280px;
+  min-height: 36px;
+}
+
+.csv-detail-sort-select {
+  min-height: 36px;
+  padding: 6px 10px;
+  border-radius: var(--theme-radius);
+  border: 1px solid var(--theme-border);
+  background: #09090b;
+  color: #e4e4e7;
+  font-size: 0.8rem;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.csv-detail-sort-select:focus {
+  outline: 2px solid rgba(255, 255, 255, 0.35);
+  outline-offset: 1px;
+}
+
+.csv-detail-table-host {
+  min-height: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+
+.csv-detail-table-wrap {
+  overflow: auto;
+  max-inline-size: 100%;
+  min-height: 0;
+  flex: 1;
+  border: 1px solid var(--theme-border);
+  border-radius: var(--theme-radius-lg);
+  background: #09090b;
+  container-type: inline-size;
+}
+
+.csv-detail-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  text-align: left;
+  --label-idx: "#";
+  --label-card: "Karte";
+  --label-price: "Hinterlegter Preis";
+  --label-stream: "EK / Stream";
+  --label-history: "Karten-Verlauf";
+}
+
+.csv-detail-table thead {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 2;
+  background: #18181b;
+}
+
+.csv-detail-table thead th {
+  padding: 10px 12px;
+  font-size: 0.6875rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #a1a1aa;
+  border-bottom: 1px solid var(--theme-border);
+  white-space: nowrap;
+}
+
+.csv-detail-row > td,
+.csv-detail-row > th {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--theme-border-muted, rgba(255, 255, 255, 0.05));
+  vertical-align: middle;
+  font-weight: 400;
+}
+
+.csv-detail-row:hover {
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.csv-detail-row.is-highlighted {
+  background: rgba(245, 158, 11, 0.09);
+  outline: 1px solid rgba(245, 158, 11, 0.32);
+  outline-offset: -1px;
+}
+
+.csv-detail-col-idx {
+  width: 52px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.75rem;
+  color: #71717a;
+  font-variant-numeric: tabular-nums;
+}
+
+.csv-detail-card-cell {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.csv-detail-thumb-btn {
+  padding: 0;
+  border: 1px solid var(--theme-border);
+  border-radius: 6px;
+  background: #18181b;
+  overflow: hidden;
+  width: 36px;
+  height: 50px;
+  flex-shrink: 0;
+  cursor: zoom-in;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: border-color 0.15s ease, transform 0.15s ease;
+}
+
+.csv-detail-thumb-btn:hover {
+  border-color: rgba(255, 255, 255, 0.35);
+  transform: scale(1.04);
+}
+
+.csv-detail-thumb {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.csv-detail-thumb-placeholder {
+  width: 36px;
+  height: 50px;
+  border-radius: 6px;
+  border: 1px solid var(--theme-border);
+  background: #18181b;
+  color: #71717a;
+  font-size: 0.72rem;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.csv-detail-card-text {
+  min-width: 0;
+  flex: 1;
+}
+
+.csv-detail-card-name {
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: #f4f4f5;
+  line-height: 1.3;
+  word-break: break-word;
+}
+
+.csv-detail-card-name-en {
+  font-size: 0.74rem;
+  color: #71717a;
+  line-height: 1.25;
+}
+
+.csv-detail-card-sub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+
+.csv-detail-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.72rem;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--theme-border);
+  color: #e4e4e7;
+}
+
+.csv-detail-set {
+  font-size: 0.73rem;
+  color: #a1a1aa;
+}
+
+.csv-detail-meta-pill {
+  font-size: 0.675rem;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--theme-border);
+  color: #a1a1aa;
+}
+
+.csv-detail-meta-pill.is-qty {
+  color: #f4f4f5;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.csv-detail-price-wrap {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.csv-detail-price-val {
+  font-size: 0.9375rem;
+  font-weight: 700;
+  color: #ffffff;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.csv-detail-price-val.is-manual {
+  color: #fcd34d;
+}
+
+.csv-detail-price-val.is-empty {
+  color: #71717a;
+  font-weight: 500;
+}
+
+.csv-detail-price-sub {
+  margin-top: 3px;
+  font-size: 0.72rem;
+  color: #71717a;
+  font-variant-numeric: tabular-nums;
+}
+
+.csv-detail-stream-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.csv-detail-ek-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--theme-border);
+  color: #e4e4e7;
+  white-space: nowrap;
+}
+
+.csv-detail-sold-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  background: rgba(96, 165, 250, 0.14);
+  border: 1px solid rgba(96, 165, 250, 0.32);
+  color: #93c5fd;
+  white-space: nowrap;
+}
+
+.csv-detail-format-txt {
+  font-size: 0.75rem;
+  color: #a1a1aa;
+}
+
+.csv-detail-muted {
+  font-size: 0.75rem;
+  color: #52525b;
+}
+
+.csv-card-history-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.05);
+  color: #e4e4e7;
+  font-size: 0.74rem;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.csv-card-history-btn:hover,
+.csv-card-history-btn.is-open {
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.28);
+  color: #ffffff;
+}
+
+/* Expanded Cross-CSV Price Timeline Sub-Row */
+.csv-card-timeline-row > td {
+  padding: 0 12px 12px;
+  background: #0d0d10;
+  border-bottom: 1px solid var(--theme-border);
+}
+
+.csv-card-timeline-box {
+  border-radius: var(--theme-radius);
+  background: #141418;
+  border: 1px solid var(--theme-border);
+  padding: 12px 14px;
+}
+
+.csv-card-timeline-heading {
+  font-size: 0.75rem;
+  color: #a1a1aa;
+  margin-bottom: 8px;
+}
+
+.csv-card-timeline-heading strong {
+  color: #f4f4f5;
+}
+
+.csv-card-timeline-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.csv-timeline-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 7px 10px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid var(--theme-border-muted, rgba(255, 255, 255, 0.06));
+}
+
+.csv-timeline-item.is-current {
+  border-color: rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.csv-timeline-left,
+.csv-timeline-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.csv-timeline-date {
+  font-size: 0.74rem;
+  color: #a1a1aa;
+  font-variant-numeric: tabular-nums;
+}
+
+.csv-timeline-name {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: #f4f4f5;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.csv-timeline-current-tag {
+  font-size: 0.65rem;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  color: #e4e4e7;
+}
+
+.csv-timeline-jump-btn {
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: #93c5fd;
+  font-size: 0.8rem;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+
+.csv-timeline-jump-btn:hover {
+  color: #bfdbfe;
+  text-decoration: underline;
+}
+
+.csv-timeline-price {
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: #ffffff;
+  font-variant-numeric: tabular-nums;
+}
+
+.csv-timeline-price.is-empty {
+  color: #71717a;
+}
+
+.csv-detail-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 20px;
+  background: #18181b;
+  border-top: 1px solid var(--theme-border);
+  flex-shrink: 0;
+}
+
+.csv-detail-footer-hint {
+  font-size: 0.75rem;
+  color: #71717a;
+}
+
+.csv-detail-footer-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.csv-detail-empty {
+  padding: 36px 20px;
+}
+
+/* Container-query responsive stacked cards for narrow screens */
+@container (width < 680px) {
+  .csv-detail-table,
+  .csv-detail-table thead,
+  .csv-detail-table tbody,
+  .csv-detail-table tr,
+  .csv-detail-table th,
+  .csv-detail-table td {
+    display: block;
+  }
+
+  .csv-detail-table thead {
+    display: none;
+  }
+
+  .csv-detail-row {
+    border-bottom: 1px solid var(--theme-border);
+    padding: 10px 12px;
+  }
+
+  .csv-detail-row > td,
+  .csv-detail-row > th {
+    padding: 5px 0;
+    border-bottom: none;
+    width: auto;
+  }
+
+  .csv-detail-row > td::before {
+    display: block;
+    font-size: 0.65rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: #71717a;
+    margin-bottom: 2px;
+  }
+
+  .csv-detail-row > td:nth-child(1)::before {
+    content: var(--label-idx);
+  }
+  .csv-detail-row > td:nth-child(3)::before {
+    content: var(--label-price);
+  }
+  .csv-detail-row > td:nth-child(4)::before {
+    content: var(--label-stream);
+  }
+  .csv-detail-row > td:nth-child(5)::before {
+    content: var(--label-history);
+  }
+
+  .csv-card-timeline-row > td {
+    padding: 0 10px 12px;
+  }
+  .csv-card-timeline-row > td::before {
+    content: none;
+  }
+}
+
+/* Top-Layer Image Lightbox <dialog> (stacks cleanly above detail modal) */
+dialog.csv-detail-img-dialog {
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: var(--theme-radius-xl);
+  background: #09090b;
+  color: #f4f4f5;
+  margin: auto;
+  max-width: min(460px, calc(100vw - 24px));
+  max-height: 90dvh;
+  overflow: hidden;
+  box-shadow: 0 30px 70px rgba(0, 0, 0, 0.92);
+}
+
+dialog.csv-detail-img-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+dialog.csv-detail-img-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.csv-detail-img-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.85);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.csv-detail-img-shell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 16px;
+  gap: 10px;
+}
+
+.csv-detail-img-close {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(9, 9, 11, 0.85);
+  color: #f4f4f5;
+  cursor: pointer;
+  font-size: 0.9rem;
+}
+
+.csv-detail-img-close:hover {
+  background: #27272a;
+}
+
+.csv-detail-img-full {
+  max-width: 100%;
+  max-height: calc(80dvh - 60px);
+  border-radius: 10px;
+  object-fit: contain;
+  cursor: zoom-out;
+}
+
+.csv-detail-img-caption {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: #d4d4d8;
+  text-align: center;
+  margin: 0;
+}
+
+/* Unified Karten-Verlauf View (Card-Centric History across all CSVs) */
+.csv-card-history-item {
+  background: var(--theme-surface);
+  border: 1px solid var(--theme-border);
+  border-radius: var(--theme-radius-lg);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  transition: border-color 0.15s ease;
+}
+
+.csv-card-history-item:hover {
+  border-color: var(--theme-border-hover);
+}
+
+.csv-card-history-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.csv-card-history-identity {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1 1 260px;
+}
+
+.csv-card-history-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.csv-card-history-name-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.csv-card-history-name {
+  margin: 0;
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: #ffffff;
+  word-break: break-word;
+}
+
+.csv-card-history-price-summary {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
+}
+
+.csv-card-history-range {
+  font-size: 0.72rem;
+  color: #a1a1aa;
+  font-variant-numeric: tabular-nums;
+}
+
+.csv-card-occ-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--theme-border);
+}
+
+.csv-card-occ-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--theme-border);
+  background: rgba(255, 255, 255, 0.03);
+  color: #e4e4e7;
+  font-size: 0.775rem;
+  font-family: inherit;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+  text-align: left;
+}
+
+.csv-card-occ-chip:hover {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.24);
+}
+
+.csv-card-occ-date {
+  font-size: 0.72rem;
+  color: #a1a1aa;
+  font-variant-numeric: tabular-nums;
+}
+
+.csv-card-occ-name {
+  font-weight: 600;
+  color: #f4f4f5;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.csv-card-occ-price {
+  font-weight: 700;
+  color: #ffffff;
+  font-variant-numeric: tabular-nums;
+}
+
+.csv-card-occ-price.is-manual {
+  color: #fcd34d;
+}
+
+.csv-card-occ-price.is-empty {
+  color: #71717a;
+}
+
+.csv-card-history-more-wrap {
+  display: flex;
+  justify-content: center;
+  padding-top: 8px;
+}
+
 @media (pointer: coarse) {
   .so-vote-btn,
   .so-list-vote-btn,
   .csv-mini-btn,
   .csv-date-input,
+  .csv-view-mode-btn,
+  .csv-detail-close-btn,
+  .csv-card-history-btn,
+  .csv-card-occ-chip,
   .ratings-subtab,
   .rating-action-btn {
     min-height: 44px;
   }
-  .so-list-vote-btn {
+  .so-list-vote-btn,
+  .csv-detail-close-btn {
     width: 44px;
     height: 44px;
   }
   .history-search-input,
-  .csv-rename-input {
+  .csv-rename-input,
+  .csv-detail-sort-select {
     font-size: 16px;
     min-height: 44px;
   }
@@ -3883,7 +4919,13 @@ dialog.so-fees-dialog::backdrop {
   .bulk-pipeline-summary {
     grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
   }
+  .csv-detail-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
   .ratings-cards-grid {
     grid-template-columns: 1fr;
+  }
+  .csv-card-history-price-summary {
+    align-items: flex-start;
   }
 }

@@ -19,9 +19,15 @@ import {
   pullCsvHistoryFromCloud,
   recordCsvHistoryEntry,
   updateCsvHistoryEntry,
+  updateCsvHistoryEntryCards,
   deleteCsvHistoryEntry,
   downloadCsvHistoryEntry,
   clearCsvHistoryMemory,
+  getCardsForCsvHistoryEntry,
+  getCardHistoryAcrossEntries,
+  buildAllCardHistoryIndex,
+  normalizeCardHistoryKey,
+  getCsvEntryEffectiveIsoDate,
 } from './csv-history.js';
 import {
   loadLocalCardRatings,
@@ -60,9 +66,26 @@ let lastUploadedCsvMeta = null; // { fileName, uploadedAt }
 let pendingBulkCsvImport = null; // { csvText, fileName, uploadedAt }
 let activeRatingsSubTab = 'up'; // 'up' | 'down'
 let csvHistoryFilter = 'all'; // 'all' | 'download' | 'upload'
+let csvHistoryViewMode = 'csvs'; // 'csvs' | 'cards'
 let csvHistorySearch = '';
 let ratingsSearchQuery = '';
 let editingCsvHistoryId = null;
+let activeBulkHistoryEntryId = null;
+let lastExportedHistoryEntryId = null;
+let activeStreamHistoryEntryId = null;
+let csvHistoryCardsSyncTimer = null;
+
+function scheduleSyncCsvHistoryCards(entryId, items) {
+  if (!entryId || !Array.isArray(items) || items.length === 0) return;
+  if (csvHistoryCardsSyncTimer) {
+    clearTimeout(csvHistoryCardsSyncTimer);
+  }
+  const snapshotCopy = [...items];
+  csvHistoryCardsSyncTimer = setTimeout(() => {
+    csvHistoryCardsSyncTimer = null;
+    updateCsvHistoryEntryCards(currentUser?.id, entryId, snapshotCopy);
+  }, 650);
+}
 
 function isInternalMarkedRecord(item) {
   if (!item) return true;
@@ -482,6 +505,10 @@ async function refreshBulkItemsFromExternalCm({ triggerEvent = null, fromFocusRe
     }
   } else if (updatedItems.length > 1) {
     showToast(`${updatedItems.length} CM-Preise automatisch aktualisiert!`);
+  }
+
+  if (updatedItems.length > 0 && activeBulkHistoryEntryId && bulkScannerInstance.scanItems?.length > 0) {
+    scheduleSyncCsvHistoryCards(activeBulkHistoryEntryId, bulkScannerInstance.scanItems);
   }
 
   if (updatedItems.length > 0 && activeStreamQueue && activeStreamQueue.length > 0) {
@@ -5737,7 +5764,7 @@ function renderBulkScanTab(container) {
           .slice(0, 5)
           .map((it) => it.nameDe || it.detectedName || it.rawName || it.detectedCode)
           .filter(Boolean);
-        recordCsvHistoryEntry(currentUser?.id, {
+        const recorded = recordCsvHistoryEntry(currentUser?.id, {
           displayName: String(fileName || 'CSV Upload').replace(/\.csv$/i, ''),
           fileName: fileName || `upload_${Date.now()}.csv`,
           actionType: 'upload',
@@ -5747,8 +5774,15 @@ function renderBulkScanTab(container) {
           downloadedAt: null,
           previewCards,
           csvContent: text,
+          items: items || [],
         });
+        activeBulkHistoryEntryId = recorded?.id || null;
+        lastExportedHistoryEntryId = null;
         updateDashboardTabCounts();
+      } else {
+        // Loaded an older CSV from history: keep historical snapshot untouched
+        activeBulkHistoryEntryId = null;
+        lastExportedHistoryEntryId = null;
       }
 
       processingInd.style.display = 'none';
@@ -6178,6 +6212,9 @@ function renderBulkScanTab(container) {
           await bulkScannerInstance.enrichItemWithMarketData(item);
           renderResults(bulkScannerInstance.scanItems || []);
           showToast(`Manueller Preis für ${nameDe} zurückgesetzt.`);
+          if (activeBulkHistoryEntryId) {
+            scheduleSyncCsvHistoryCards(activeBulkHistoryEntryId, bulkScannerInstance.scanItems || []);
+          }
           if (activeStreamQueue && activeStreamQueue.length > 0) {
             pushNewStreamQueue(bulkScannerInstance.scanItems, {
               index: streamOverlayInstance?.currentIndex ?? activeStreamIndex ?? 0,
@@ -6233,6 +6270,9 @@ function renderBulkScanTab(container) {
             item.status = 'needs_review';
             await bulkScannerInstance.enrichItemWithMarketData(item);
             renderResults(bulkScannerInstance.scanItems || []);
+            if (activeBulkHistoryEntryId) {
+              scheduleSyncCsvHistoryCards(activeBulkHistoryEntryId, bulkScannerInstance.scanItems || []);
+            }
             return;
           }
 
@@ -6283,6 +6323,10 @@ function renderBulkScanTab(container) {
             renderResults(bulkScannerInstance.scanItems || []);
           }
 
+          if (activeBulkHistoryEntryId) {
+            scheduleSyncCsvHistoryCards(activeBulkHistoryEntryId, bulkScannerInstance.scanItems || []);
+          }
+
           if (activeStreamQueue && activeStreamQueue.length > 0) {
             pushNewStreamQueue(bulkScannerInstance.scanItems, {
               index: streamOverlayInstance?.currentIndex ?? activeStreamIndex ?? 0,
@@ -6325,6 +6369,7 @@ function renderBulkScanTab(container) {
     btnSendOverlay.disabled = true;
     btnSendOverlay.textContent = 'Wird an Stream gesendet...';
     try {
+      activeStreamHistoryEntryId = lastExportedHistoryEntryId || activeBulkHistoryEntryId || null;
       await pushNewStreamQueue(bulkScannerInstance.scanItems, { index: 0 });
       navigate('/stream-overlay');
     } finally {
@@ -6407,7 +6452,7 @@ function renderBulkScanTab(container) {
         ? `${lastUploadedCsvMeta.fileName.replace(/\.csv$/i, '')} (${sourceType})`
         : fileName.replace(/\.csv$/i, ''));
 
-    recordCsvHistoryEntry(currentUser?.id, {
+    const recorded = recordCsvHistoryEntry(currentUser?.id, {
       displayName: fallbackName,
       fileName,
       actionType: 'download',
@@ -6417,7 +6462,11 @@ function renderBulkScanTab(container) {
       downloadedAt: new Date().toISOString(),
       previewCards,
       csvContent,
+      items: items || [],
     });
+    if (recorded?.id) {
+      lastExportedHistoryEntryId = recorded.id;
+    }
     updateDashboardTabCounts();
   }
 
@@ -7492,6 +7541,7 @@ function renderBulkScanTab(container) {
             btn.textContent = 'Wird gesendet...';
           }
           try {
+            activeStreamHistoryEntryId = lastExportedHistoryEntryId || null;
             await pushNewStreamQueue(set.cards, { index: 0 });
             closeModal();
             navigate('/stream-overlay');
@@ -7685,6 +7735,7 @@ function renderBulkScanTab(container) {
           btn.textContent = 'Wird gesendet...';
         }
         try {
+          activeStreamHistoryEntryId = lastExportedHistoryEntryId || null;
           await pushNewStreamQueue(set.cards, { index: 0 });
           closeModal();
           navigate('/stream-overlay');
@@ -7959,6 +8010,13 @@ function resetStreamQueueState() {
   activeStreamCloudCreatedAt = null;
   hasUnsyncedLocalStreamWrite = false;
   lastUploadedCsvMeta = null;
+  activeBulkHistoryEntryId = null;
+  lastExportedHistoryEntryId = null;
+  activeStreamHistoryEntryId = null;
+  if (csvHistoryCardsSyncTimer) {
+    clearTimeout(csvHistoryCardsSyncTimer);
+    csvHistoryCardsSyncTimer = null;
+  }
   clearCsvHistoryMemory();
   clearCardRatingsMemory();
   if (streamOverlayInstance) {
@@ -8604,6 +8662,9 @@ function buildRatingCardmarketUrl(entry) {
 }
 
 function isCsvHistoryInputFocused(container) {
+  if (document.querySelector('dialog.csv-detail-dialog[open], dialog.csv-detail-img-dialog[open]')) {
+    return true;
+  }
   if (!container) return false;
   const active = document.activeElement;
   return Boolean(
@@ -8613,7 +8674,678 @@ function isCsvHistoryInputFocused(container) {
   );
 }
 
-// RENDER: CSV-Verlauf Tab (Downloads & Uploads mit Umbenennen & benutzerdefiniertem Datum)
+function renderCsvPriceSourceBadge(source) {
+  if (source === 'manual') {
+    return '<span class="csv-price-source-pill is-manual">Manuell</span>';
+  }
+  if (source === 'cm') {
+    return '<span class="csv-price-source-pill is-cm">Cardmarket</span>';
+  }
+  if (source === 'csv') {
+    return '<span class="csv-price-source-pill is-csv">CSV</span>';
+  }
+  return '';
+}
+
+function getCsvEntryDateBadgeText(entry) {
+  if (!entry) return '—';
+  if (entry.customDate) {
+    const formatted = formatGermanDateOnly(entry.customDate);
+    if (formatted) return formatted;
+  }
+  return formatGermanDateTime(entry.downloadedAt || entry.uploadedAt || entry.createdAt);
+}
+
+function formatCsvHistoryDeltaBadge(currentPrice, olderPrice) {
+  if (
+    currentPrice === null ||
+    currentPrice === undefined ||
+    olderPrice === null ||
+    olderPrice === undefined
+  ) {
+    return '';
+  }
+  const diff = Math.round((Number(currentPrice) - Number(olderPrice)) * 100) / 100;
+  if (!Number.isFinite(diff)) return '';
+  if (Math.abs(diff) < 0.005) {
+    return '<span class="csv-delta-pill is-flat">±0,00 €</span>';
+  }
+  const sign = diff > 0 ? '+' : '−';
+  const cls = diff > 0 ? 'is-up' : 'is-down';
+  return `<span class="csv-delta-pill ${cls}">${sign}${Math.abs(diff).toFixed(2).replace('.', ',')} €</span>`;
+}
+
+function attachDialogLightDismissFallback(dialog) {
+  if (!dialog || 'closedBy' in HTMLDialogElement.prototype) return;
+  const isOutside = (e) => {
+    const r = dialog.getBoundingClientRect();
+    return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+  };
+  let pressedOutside = false;
+  dialog.addEventListener('pointerdown', (e) => {
+    pressedOutside = isOutside(e);
+  });
+  dialog.addEventListener('pointerup', (e) => {
+    if (pressedOutside && isOutside(e)) {
+      dialog.close();
+    }
+    pressedOutside = false;
+  });
+}
+
+function openCsvDetailImageLightbox(imgSrc, title = 'Kartenbild') {
+  if (!imgSrc) return;
+  document.querySelectorAll('dialog.csv-detail-img-dialog').forEach((el) => {
+    try { el.close(); } catch {}
+    el.remove();
+  });
+
+  const imgDialog = document.createElement('dialog');
+  imgDialog.className = 'csv-detail-img-dialog';
+  imgDialog.setAttribute('closedby', 'any');
+  imgDialog.setAttribute('aria-label', title);
+
+  const safeSrc = getProxiedImageSrc(imgSrc) || imgSrc;
+  imgDialog.innerHTML = `
+    <div class="csv-detail-img-shell">
+      <button type="button" class="csv-detail-img-close" aria-label="Bildansicht schließen">✕</button>
+      <img src="${escapeHtmlText(safeSrc)}" alt="${escapeHtmlText(title)}" class="csv-detail-img-full" />
+      <p class="csv-detail-img-caption">${escapeHtmlText(title)}</p>
+    </div>
+  `;
+
+  document.body.appendChild(imgDialog);
+  attachDialogLightDismissFallback(imgDialog);
+
+  imgDialog.querySelector('.csv-detail-img-close')?.addEventListener('click', () => imgDialog.close());
+  imgDialog.querySelector('.csv-detail-img-full')?.addEventListener('click', () => imgDialog.close());
+  imgDialog.addEventListener('close', () => {
+    imgDialog.returnValue = '';
+    imgDialog.remove();
+  });
+
+  imgDialog.showModal();
+}
+
+/**
+ * Opens the native <dialog> detail view for a CSV history entry (triggered by double-click or button).
+ * Displays every card, the exact price entered/stored for that stream, EK/sold data, and cross-CSV history.
+ */
+function openCsvHistoryDetailModal(entryId, options = {}) {
+  const allEntries = getCsvHistoryEntries();
+  const entry = allEntries.find((item) => item.id === entryId);
+  if (!entry) {
+    showToast('CSV-Eintrag nicht gefunden.', 'error');
+    return;
+  }
+
+  document.querySelectorAll('dialog.csv-detail-dialog').forEach((el) => {
+    try { el.close(); } catch {}
+    el.remove();
+  });
+
+  const allCards = getCardsForCsvHistoryEntry(entry);
+  const highlightCardKey = options?.highlightCardKey || '';
+
+  // Pre-compute cross-CSV history lookup per unique card key in this CSV
+  const historyByCardKey = new Map();
+  for (const card of allCards) {
+    const key = normalizeCardHistoryKey(card);
+    if (key && !historyByCardKey.has(key)) {
+      historyByCardKey.set(key, getCardHistoryAcrossEntries(card, allEntries));
+    }
+  }
+
+  // Summary metrics
+  const totalCards = allCards.length;
+  const totalUnits = allCards.reduce((sum, c) => sum + (Number(c.quantity) || 1), 0);
+  const pricedCards = allCards.filter((c) => c.price !== null && c.price !== undefined);
+  const manualCards = allCards.filter((c) => c.priceSource === 'manual' && c.price !== null);
+  const buyInCards = allCards.filter((c) => c.buyInPrice !== null && c.buyInPrice !== undefined);
+  const soldCards = allCards.filter((c) => c.soldPrice !== null && c.soldPrice !== undefined);
+  const unpricedCards = allCards.filter((c) => c.price === null || c.price === undefined);
+
+  const totalValue = pricedCards.reduce((sum, c) => sum + Number(c.price) * (Number(c.quantity) || 1), 0);
+  const totalBuyIn = buyInCards.reduce((sum, c) => sum + Number(c.buyInPrice) * (Number(c.quantity) || 1), 0);
+  const totalSold = soldCards.reduce((sum, c) => sum + Number(c.soldPrice) * (Number(c.quantity) || 1), 0);
+  const avgPrice = pricedCards.length > 0 ? totalValue / pricedCards.reduce((s, c) => s + (Number(c.quantity) || 1), 0) : null;
+  const maxPrice = pricedCards.length > 0 ? Math.max(...pricedCards.map((c) => Number(c.price))) : null;
+
+  const isDownload = entry.actionType === 'download';
+  const effectiveDateStr = getCsvEntryDateBadgeText(entry);
+  const uploadedStr = formatGermanDateTime(entry.uploadedAt);
+  const downloadedStr = formatGermanDateTime(entry.downloadedAt);
+
+  let modalSearch = '';
+  let modalFilter = 'all'; // 'all' | 'priced' | 'manual' | 'buyin' | 'sold' | 'unpriced'
+  let modalSort = 'idx'; // 'idx' | 'price-desc' | 'price-asc' | 'name-asc'
+  const expandedRowKeys = new Set();
+  if (highlightCardKey) {
+    expandedRowKeys.add(highlightCardKey);
+  }
+
+  const dialog = document.createElement('dialog');
+  dialog.className = 'csv-detail-dialog';
+  dialog.setAttribute('closedby', 'any');
+  dialog.setAttribute('aria-labelledby', 'csv-detail-dialog-title');
+
+  dialog.innerHTML = `
+    <div class="csv-detail-shell">
+      <header class="csv-detail-header">
+        <div class="csv-detail-header-info">
+          <div class="csv-detail-title-row">
+            <h1 id="csv-detail-dialog-title" class="csv-detail-title">${escapeHtmlText(entry.displayName)}</h1>
+            <span class="csv-type-pill ${isDownload ? 'is-download' : 'is-upload'}">
+              ${isDownload ? 'Heruntergeladen' : 'Hochgeladen'}
+            </span>
+            <span class="csv-source-pill">${escapeHtmlText(entry.sourceType)}</span>
+            ${
+              entry.customDate
+                ? `<span class="csv-assigned-date-badge">${escapeHtmlText(formatGermanDateOnly(entry.customDate))}</span>`
+                : ''
+            }
+          </div>
+          <div class="csv-detail-meta-line">
+            <span>Datei: <code>${escapeHtmlText(entry.fileName)}</code></span>
+            <span aria-hidden="true">·</span>
+            <span>Stand: ${escapeHtmlText(effectiveDateStr)}</span>
+            ${
+              entry.uploadedAt && entry.downloadedAt
+                ? `<span aria-hidden="true">·</span><span>Upload: ${escapeHtmlText(uploadedStr)} · Export: ${escapeHtmlText(downloadedStr)}</span>`
+                : ''
+            }
+          </div>
+        </div>
+        <button type="button" class="csv-detail-close-btn" id="btn-csv-detail-close-top" aria-label="Detailansicht schließen">
+          <svg width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+          </svg>
+        </button>
+      </header>
+
+      <div class="csv-detail-body">
+        <div class="csv-detail-kpis">
+          <div class="csv-detail-kpi">
+            <span class="bulk-kpi-eyebrow">Karten in CSV</span>
+            <span class="bulk-kpi-value">${totalCards}</span>
+            <span class="bulk-kpi-sub">${totalUnits !== totalCards ? `${totalUnits} Stück gesamt` : 'einzelne Positionen'}</span>
+          </div>
+          <div class="csv-detail-kpi">
+            <span class="bulk-kpi-eyebrow">Hinterlegte Preise</span>
+            <span class="bulk-kpi-value is-success">${pricedCards.length} / ${totalCards}</span>
+            <span class="bulk-kpi-sub">${
+              manualCards.length > 0
+                ? `${manualCards.length} manuell hinterlegt`
+                : `${unpricedCards.length} ohne Preis`
+            }</span>
+          </div>
+          <div class="csv-detail-kpi is-accent">
+            <span class="bulk-kpi-eyebrow">Gesamtwert (CSV)</span>
+            <span class="bulk-kpi-value">${pricedCards.length > 0 ? formatBulkEuro(totalValue) : '—'}</span>
+            <span class="bulk-kpi-sub">${
+              soldCards.length > 0
+                ? `Verkauft: ${formatBulkEuro(totalSold)}`
+                : buyInCards.length > 0
+                  ? `EK gesamt: ${formatBulkEuro(totalBuyIn)}`
+                  : 'Summe aller hinterlegten Preise'
+            }</span>
+          </div>
+          <div class="csv-detail-kpi">
+            <span class="bulk-kpi-eyebrow">Ø Kartenpreis</span>
+            <span class="bulk-kpi-value">${avgPrice !== null ? formatBulkEuro(avgPrice) : '—'}</span>
+            <span class="bulk-kpi-sub">${maxPrice !== null ? `Max: ${formatBulkEuro(maxPrice)}` : 'Keine Preisdaten'}</span>
+          </div>
+        </div>
+
+        <div class="csv-detail-toolbar">
+          <div class="bulk-filter-group" role="group" aria-label="Karten filtern" id="csv-detail-filter-group">
+            <button type="button" class="bulk-filter-pill active" data-detail-filter="all" aria-pressed="true">
+              <span>Alle</span>
+              <span class="bulk-filter-count">${totalCards}</span>
+            </button>
+            <button type="button" class="bulk-filter-pill" data-detail-filter="priced" aria-pressed="false">
+              <span>Mit Preis</span>
+              <span class="bulk-filter-count">${pricedCards.length}</span>
+            </button>
+            ${
+              manualCards.length > 0
+                ? `
+                  <button type="button" class="bulk-filter-pill" data-detail-filter="manual" aria-pressed="false">
+                    <span>Manuell</span>
+                    <span class="bulk-filter-count">${manualCards.length}</span>
+                  </button>
+                `
+                : ''
+            }
+            ${
+              buyInCards.length > 0
+                ? `
+                  <button type="button" class="bulk-filter-pill" data-detail-filter="buyin" aria-pressed="false">
+                    <span>Mit EK</span>
+                    <span class="bulk-filter-count">${buyInCards.length}</span>
+                  </button>
+                `
+                : ''
+            }
+            ${
+              soldCards.length > 0
+                ? `
+                  <button type="button" class="bulk-filter-pill" data-detail-filter="sold" aria-pressed="false">
+                    <span>Verkauft</span>
+                    <span class="bulk-filter-count">${soldCards.length}</span>
+                  </button>
+                `
+                : ''
+            }
+            ${
+              unpricedCards.length > 0
+                ? `
+                  <button type="button" class="bulk-filter-pill" data-detail-filter="unpriced" aria-pressed="false">
+                    <span>Ohne Preis</span>
+                    <span class="bulk-filter-count">${unpricedCards.length}</span>
+                  </button>
+                `
+                : ''
+            }
+          </div>
+
+          <div class="csv-detail-search-sort">
+            <input
+              type="search"
+              id="csv-detail-search-input"
+              class="history-search-input csv-detail-search-input"
+              placeholder="Karte, Code oder Set filtern..."
+              aria-label="Karten in dieser CSV durchsuchen"
+              autofocus
+            />
+            <select id="csv-detail-sort-select" class="csv-detail-sort-select" aria-label="Sortierung wählen">
+              <option value="idx">Reihenfolge (#)</option>
+              <option value="price-desc">Preis: Hoch → Niedrig</option>
+              <option value="price-asc">Preis: Niedrig → Hoch</option>
+              <option value="name-asc">Name: A → Z</option>
+            </select>
+          </div>
+        </div>
+
+        <div id="csv-detail-table-host" class="csv-detail-table-host"></div>
+      </div>
+
+      <footer class="csv-detail-footer">
+        <span class="csv-detail-footer-hint" id="csv-detail-count-hint">
+          ${totalCards} Karten geladen · Klick auf „Verlauf“ zeigt Preise aus früheren Streams
+        </span>
+        <div class="csv-detail-footer-actions">
+          ${
+            entry.hasContent
+              ? `
+                <button type="button" class="shadcn-btn shadcn-btn-secondary csv-mini-btn" id="btn-csv-detail-download">
+                  <svg width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+                  </svg>
+                  CSV herunterladen
+                </button>
+                <button type="button" class="shadcn-btn shadcn-btn-secondary csv-mini-btn" id="btn-csv-detail-bulk">
+                  In Bulk Scan öffnen
+                </button>
+              `
+              : ''
+          }
+          <button type="button" class="shadcn-btn shadcn-btn-primary csv-mini-btn" id="btn-csv-detail-close-bottom">
+            Schließen
+          </button>
+        </div>
+      </footer>
+    </div>
+  `;
+
+  document.body.appendChild(dialog);
+  attachDialogLightDismissFallback(dialog);
+
+  const tableHost = dialog.querySelector('#csv-detail-table-host');
+  const countHint = dialog.querySelector('#csv-detail-count-hint');
+
+  function renderDetailTable() {
+    if (!tableHost) return;
+
+    if (allCards.length === 0) {
+      tableHost.innerHTML = `
+        <div class="history-empty-state csv-detail-empty">
+          <h3>Keine Kartendaten für diesen Eintrag gespeichert</h3>
+          <p>Für diesen älteren Verlaufseintrag ist kein CSV-Inhalt oder Karten-Snapshot mehr hinterlegt.</p>
+        </div>
+      `;
+      return;
+    }
+
+    const q = modalSearch.trim().toLowerCase();
+    let visible = allCards.filter((card) => {
+      if (modalFilter === 'priced' && card.price === null) return false;
+      if (modalFilter === 'manual' && !(card.priceSource === 'manual' && card.price !== null)) return false;
+      if (modalFilter === 'buyin' && card.buyInPrice === null) return false;
+      if (modalFilter === 'sold' && card.soldPrice === null) return false;
+      if (modalFilter === 'unpriced' && card.price !== null) return false;
+
+      if (!q) return true;
+      const hay = [
+        card.name,
+        card.nameEn,
+        card.code,
+        card.set,
+        card.condition,
+        card.language,
+        card.filterInfo,
+        card.format,
+        String(card.idx),
+      ]
+        .join(' ')
+        .toLowerCase();
+      return hay.includes(q);
+    });
+
+    if (modalSort === 'price-desc') {
+      visible = [...visible].sort((a, b) => (b.price ?? -1) - (a.price ?? -1));
+    } else if (modalSort === 'price-asc') {
+      visible = [...visible].sort((a, b) => (a.price ?? Number.POSITIVE_INFINITY) - (b.price ?? Number.POSITIVE_INFINITY));
+    } else if (modalSort === 'name-asc') {
+      visible = [...visible].sort((a, b) => (a.name || '').localeCompare(b.name || '', 'de'));
+    } else {
+      visible = [...visible].sort((a, b) => (a.idx || 0) - (b.idx || 0));
+    }
+
+    if (countHint) {
+      countHint.textContent =
+        visible.length === totalCards
+          ? `${totalCards} Karten · Klick auf „Verlauf“ vergleicht Preise aus anderen Streams`
+          : `${visible.length} von ${totalCards} Karten angezeigt`;
+    }
+
+    if (visible.length === 0) {
+      tableHost.innerHTML = `
+        <div class="history-empty-state csv-detail-empty">
+          <h3>Keine passenden Karten</h3>
+          <p>Passe den Suchbegriff oder Filter an, um Karten aus dieser CSV anzuzeigen.</p>
+        </div>
+      `;
+      return;
+    }
+
+    const rowsHtml = visible
+      .map((card, renderIdx) => {
+        const cardKey = normalizeCardHistoryKey(card);
+        const rowId = cardKey || `row_${card.idx}_${renderIdx}`;
+        const historyList = cardKey ? historyByCardKey.get(cardKey) || [] : [];
+        const hasCrossHistory = historyList.length > 1;
+        const isExpanded = hasCrossHistory && expandedRowKeys.has(rowId);
+        const isHighlighted = Boolean(highlightCardKey && cardKey === highlightCardKey);
+
+        const safeThumb = card.imageUrl ? getProxiedImageSrc(card.imageUrl) || card.imageUrl : null;
+        const priceMain = card.price !== null ? formatBulkEuro(card.price) : '—';
+        const showCsvPriceDiff =
+          card.csvPrice !== null &&
+          card.price !== null &&
+          Math.abs(card.csvPrice - card.price) >= 0.01;
+
+        const streamExtras = [];
+        if (card.buyInPrice !== null) {
+          streamExtras.push(`<span class="csv-detail-ek-pill">EK ${escapeHtmlText(formatBulkEuro(card.buyInPrice))}</span>`);
+        }
+        if (card.soldPrice !== null) {
+          streamExtras.push(`<span class="csv-detail-sold-pill">Verkauft ${escapeHtmlText(formatBulkEuro(card.soldPrice))}</span>`);
+        } else if (card.isSold) {
+          streamExtras.push(`<span class="csv-detail-sold-pill">Verkauft</span>`);
+        }
+        if (streamExtras.length === 0 && card.format) {
+          streamExtras.push(`<span class="csv-detail-format-txt">${escapeHtmlText(card.format)}</span>`);
+        }
+
+        let timelineSubRow = '';
+        if (isExpanded) {
+          const timelineItemsHtml = historyList
+            .map((occ, occIdx) => {
+              const olderOcc = historyList.slice(occIdx + 1).find((o) => o.price !== null) || null;
+              const isCurrentEntry = occ.entryId === entry.id;
+              const dateText = occ.customDate
+                ? formatGermanDateOnly(occ.customDate)
+                : formatGermanDateTime(occ.effectiveIsoDate);
+              return `
+                <div class="csv-timeline-item ${isCurrentEntry ? 'is-current' : ''}">
+                  <div class="csv-timeline-left">
+                    <span class="csv-timeline-date">${escapeHtmlText(dateText)}</span>
+                    ${
+                      isCurrentEntry
+                        ? `<span class="csv-timeline-name">${escapeHtmlText(occ.displayName)} <span class="csv-timeline-current-tag">Aktuelle CSV</span></span>`
+                        : `<button type="button" class="csv-timeline-jump-btn" data-jump-entry="${escapeHtmlText(occ.entryId)}" data-jump-card="${escapeHtmlText(cardKey)}" title="Diese CSV im Detail öffnen">${escapeHtmlText(occ.displayName)} →</button>`
+                    }
+                  </div>
+                  <div class="csv-timeline-right">
+                    <span class="csv-timeline-price ${occ.price === null ? 'is-empty' : ''}">${
+                      occ.price !== null ? escapeHtmlText(formatBulkEuro(occ.price)) : '—'
+                    }</span>
+                    ${renderCsvPriceSourceBadge(occ.priceSource)}
+                    ${olderOcc && occ.price !== null ? formatCsvHistoryDeltaBadge(occ.price, olderOcc.price) : ''}
+                    ${
+                      occ.buyInPrice !== null
+                        ? `<span class="csv-detail-ek-pill">EK ${escapeHtmlText(formatBulkEuro(occ.buyInPrice))}</span>`
+                        : ''
+                    }
+                    ${
+                      occ.soldPrice !== null
+                        ? `<span class="csv-detail-sold-pill">Verkauft ${escapeHtmlText(formatBulkEuro(occ.soldPrice))}</span>`
+                        : ''
+                    }
+                  </div>
+                </div>
+              `;
+            })
+            .join('');
+
+          timelineSubRow = `
+            <tr class="csv-card-timeline-row">
+              <td colspan="5">
+                <div class="csv-card-timeline-box">
+                  <div class="csv-card-timeline-heading">
+                    Preisverlauf für <strong>${escapeHtmlText(card.name)}</strong> über ${historyList.length} CSVs / Streams
+                  </div>
+                  <div class="csv-card-timeline-list">${timelineItemsHtml}</div>
+                </div>
+              </td>
+            </tr>
+          `;
+        }
+
+        return `
+          <tr class="csv-detail-row ${isHighlighted ? 'is-highlighted' : ''}" data-card-key="${escapeHtmlText(cardKey)}">
+            <td class="csv-detail-col-idx">#${escapeHtmlText(card.idx)}</td>
+            <th scope="row" class="csv-detail-col-card">
+              <div class="csv-detail-card-cell">
+                ${
+                  safeThumb
+                    ? `<button type="button" class="csv-detail-thumb-btn" data-lightbox-src="${escapeHtmlText(card.imageUrl)}" data-lightbox-title="${escapeHtmlText(card.name)}" aria-label="Bild von ${escapeHtmlText(card.name)} vergrößern">
+                         <img src="${escapeHtmlText(safeThumb)}" alt="" class="csv-detail-thumb" loading="lazy" />
+                       </button>`
+                    : `<div class="csv-detail-thumb-placeholder" aria-hidden="true">${escapeHtmlText((card.name || 'K').slice(0, 2).toUpperCase())}</div>`
+                }
+                <div class="csv-detail-card-text">
+                  <div class="csv-detail-card-name">${escapeHtmlText(card.name)}</div>
+                  ${
+                    card.nameEn
+                      ? `<div class="csv-detail-card-name-en">${escapeHtmlText(card.nameEn)}</div>`
+                      : ''
+                  }
+                  <div class="csv-detail-card-sub">
+                    ${card.code ? `<code class="csv-detail-code">${escapeHtmlText(card.code)}</code>` : ''}
+                    ${card.set ? `<span class="csv-detail-set">${escapeHtmlText(card.set)}</span>` : ''}
+                    <span class="csv-detail-meta-pill">${escapeHtmlText(card.condition)}</span>
+                    <span class="csv-detail-meta-pill">${escapeHtmlText(card.language)}</span>
+                    ${card.quantity > 1 ? `<span class="csv-detail-meta-pill is-qty">${card.quantity}×</span>` : ''}
+                  </div>
+                </div>
+              </div>
+            </th>
+            <td class="csv-detail-col-price">
+              <div class="csv-detail-price-wrap">
+                <span class="csv-detail-price-val ${card.price === null ? 'is-empty' : ''} ${card.priceSource === 'manual' ? 'is-manual' : ''}">
+                  ${escapeHtmlText(priceMain)}
+                </span>
+                ${renderCsvPriceSourceBadge(card.priceSource)}
+              </div>
+              ${
+                showCsvPriceDiff
+                  ? `<div class="csv-detail-price-sub">CSV-Spalte: ${escapeHtmlText(formatBulkEuro(card.csvPrice))}</div>`
+                  : card.filterInfo && card.priceSource !== 'manual'
+                    ? `<div class="csv-detail-price-sub">${escapeHtmlText(card.filterInfo)}</div>`
+                    : ''
+              }
+            </td>
+            <td class="csv-detail-col-stream">
+              <div class="csv-detail-stream-pills">
+                ${streamExtras.length > 0 ? streamExtras.join('') : '<span class="csv-detail-muted">—</span>'}
+              </div>
+            </td>
+            <td class="csv-detail-col-history">
+              ${
+                hasCrossHistory
+                  ? `<button type="button" class="csv-card-history-btn ${isExpanded ? 'is-open' : ''}" data-toggle-timeline="${escapeHtmlText(rowId)}" aria-expanded="${isExpanded}">
+                       <span>${historyList.length}× im Verlauf</span>
+                       <span class="csv-chevron" aria-hidden="true">${isExpanded ? '▴' : '▾'}</span>
+                     </button>`
+                  : '<span class="csv-detail-muted">Einmalig</span>'
+              }
+            </td>
+          </tr>
+          ${timelineSubRow}
+        `;
+      })
+      .join('');
+
+    tableHost.innerHTML = `
+      <div tabindex="0" role="region" aria-labelledby="csv-detail-table-caption" class="csv-detail-table-wrap">
+        <table class="csv-detail-table">
+          <caption id="csv-detail-table-caption" class="sr-only">
+            Karten und hinterlegte Preise in ${escapeHtmlText(entry.displayName)}
+          </caption>
+          <thead>
+            <tr>
+              <th scope="col" class="csv-detail-col-idx">#</th>
+              <th scope="col" class="csv-detail-col-card">Karte</th>
+              <th scope="col" class="csv-detail-col-price">Hinterlegter Preis</th>
+              <th scope="col" class="csv-detail-col-stream">EK / Stream</th>
+              <th scope="col" class="csv-detail-col-history">Karten-Verlauf</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rowsHtml}
+          </tbody>
+        </table>
+      </div>
+    `;
+
+    if (highlightCardKey) {
+      const targetRow = tableHost.querySelector(`tr[data-card-key="${CSS.escape(highlightCardKey)}"]`);
+      if (targetRow) {
+        requestAnimationFrame(() => {
+          targetRow.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        });
+      }
+    }
+  }
+
+  // Event bindings inside dialog
+  dialog.querySelector('#btn-csv-detail-close-top')?.addEventListener('click', () => dialog.close());
+  dialog.querySelector('#btn-csv-detail-close-bottom')?.addEventListener('click', () => dialog.close());
+
+  dialog.querySelector('#btn-csv-detail-download')?.addEventListener('click', () => {
+    if (downloadCsvHistoryEntry(entry)) {
+      showToast(`"${entry.displayName}" wird heruntergeladen...`);
+    } else {
+      showToast('CSV-Inhalt nicht verfügbar.', 'error');
+    }
+  });
+
+  dialog.querySelector('#btn-csv-detail-bulk')?.addEventListener('click', () => {
+    if (!entry.csvContent) {
+      showToast('CSV-Inhalt nicht verfügbar.', 'error');
+      return;
+    }
+    pendingBulkCsvImport = {
+      csvText: entry.csvContent,
+      fileName: entry.fileName,
+      uploadedAt: entry.uploadedAt || entry.createdAt,
+    };
+    dialog.close();
+    navigate('/bulk-scan');
+  });
+
+  dialog.querySelectorAll('[data-detail-filter]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      modalFilter = btn.getAttribute('data-detail-filter') || 'all';
+      dialog.querySelectorAll('[data-detail-filter]').forEach((other) => {
+        const isAct = other === btn;
+        other.classList.toggle('active', isAct);
+        other.setAttribute('aria-pressed', String(isAct));
+      });
+      renderDetailTable();
+    });
+  });
+
+  dialog.querySelector('#csv-detail-search-input')?.addEventListener('input', (e) => {
+    modalSearch = e.target.value || '';
+    renderDetailTable();
+  });
+
+  dialog.querySelector('#csv-detail-sort-select')?.addEventListener('change', (e) => {
+    modalSort = e.target.value || 'idx';
+    renderDetailTable();
+  });
+
+  tableHost?.addEventListener('click', (e) => {
+    const thumbBtn = e.target.closest('[data-lightbox-src]');
+    if (thumbBtn) {
+      openCsvDetailImageLightbox(
+        thumbBtn.getAttribute('data-lightbox-src'),
+        thumbBtn.getAttribute('data-lightbox-title') || 'Kartenbild'
+      );
+      return;
+    }
+
+    const toggleBtn = e.target.closest('[data-toggle-timeline]');
+    if (toggleBtn) {
+      const rowKey = toggleBtn.getAttribute('data-toggle-timeline');
+      if (rowKey) {
+        if (expandedRowKeys.has(rowKey)) {
+          expandedRowKeys.delete(rowKey);
+        } else {
+          expandedRowKeys.add(rowKey);
+        }
+        renderDetailTable();
+      }
+      return;
+    }
+
+    const jumpBtn = e.target.closest('[data-jump-entry]');
+    if (jumpBtn) {
+      const nextEntryId = jumpBtn.getAttribute('data-jump-entry');
+      const nextCardKey = jumpBtn.getAttribute('data-jump-card') || '';
+      if (nextEntryId) {
+        dialog.close();
+        openCsvHistoryDetailModal(nextEntryId, { highlightCardKey: nextCardKey });
+      }
+    }
+  });
+
+  dialog.addEventListener('close', () => {
+    dialog.returnValue = '';
+    dialog.remove();
+  });
+
+  renderDetailTable();
+  dialog.showModal();
+}
+
+let csvCardHistoryFilter = 'all'; // 'all' | 'multi' | 'manual' | 'buyin'
+let csvCardHistoryLimit = 80;
+
+// RENDER: CSV-Verlauf Tab (Downloads & Uploads + Doppelklick-Detailansicht + Karten-Preisverlauf)
 function renderCsvHistoryTab(container) {
   container.innerHTML = '';
 
@@ -8621,11 +9353,32 @@ function renderCsvHistoryTab(container) {
   const downloadCount = allEntries.filter((e) => e.actionType === 'download').length;
   const uploadCount = allEntries.filter((e) => e.actionType === 'upload').length;
   const totalCardsTracked = allEntries.reduce((sum, e) => sum + (Number(e.cardCount) || 0), 0);
+  const allCardHistories = buildAllCardHistoryIndex(allEntries);
 
   const q = (csvHistorySearch || '').toLowerCase().trim();
+
+  // Compute per-entry card summaries (cached inside csv-history parser)
+  const entrySummaryMap = new Map();
+  for (const entry of allEntries) {
+    const cards = getCardsForCsvHistoryEntry(entry);
+    const priced = cards.filter((c) => c.price !== null && c.price !== undefined);
+    const manualCount = cards.filter((c) => c.priceSource === 'manual' && c.price !== null).length;
+    const totalVal = priced.reduce((sum, c) => sum + Number(c.price) * (Number(c.quantity) || 1), 0);
+    entrySummaryMap.set(entry.id, {
+      cards,
+      pricedCount: priced.length,
+      manualCount,
+      totalVal,
+    });
+  }
+
   const filteredEntries = allEntries.filter((entry) => {
     if (csvHistoryFilter !== 'all' && entry.actionType !== csvHistoryFilter) return false;
     if (!q) return true;
+    const summary = entrySummaryMap.get(entry.id);
+    const cardHay = (summary?.cards || [])
+      .map((c) => `${c.name} ${c.nameEn} ${c.code} ${c.set}`)
+      .join(' ');
     const hay = [
       entry.displayName,
       entry.fileName,
@@ -8633,9 +9386,24 @@ function renderCsvHistoryTab(container) {
       entry.customDate,
       formatGermanDateOnly(entry.customDate),
       ...(entry.previewCards || []),
+      cardHay,
     ]
       .join(' ')
       .toLowerCase();
+    return hay.includes(q);
+  });
+
+  const multiCardCount = allCardHistories.filter((c) => c.occurrenceCount > 1).length;
+  const manualCardHistoryCount = allCardHistories.filter((c) => c.hasManualPrice).length;
+  const buyInCardHistoryCount = allCardHistories.filter((c) => c.latestBuyIn !== null).length;
+
+  const filteredCardHistories = allCardHistories.filter((card) => {
+    if (csvCardHistoryFilter === 'multi' && card.occurrenceCount < 2) return false;
+    if (csvCardHistoryFilter === 'manual' && !card.hasManualPrice) return false;
+    if (csvCardHistoryFilter === 'buyin' && card.latestBuyIn === null) return false;
+    if (!q) return true;
+    const occHay = card.occurrences.map((o) => `${o.displayName} ${o.customDate}`).join(' ');
+    const hay = [card.name, card.nameEn, card.code, card.set, card.tcg, occHay].join(' ').toLowerCase();
     return hay.includes(q);
   });
 
@@ -8652,7 +9420,7 @@ function renderCsvHistoryTab(container) {
             CSV-Verlauf
           </h2>
           <p class="history-section-subtitle">
-            Alle heruntergeladenen und hochgeladenen CSVs auf einen Blick – mit Upload-Datum, Umbenennen und frei zuweisbarem Eintrags-Datum.
+            Doppelklick auf eine CSV öffnet alle enthaltenen Karten mit den damals hinterlegten Stream-Preisen – oder wechsle direkt in den Karten-Verlauf.
           </p>
         </div>
         <div class="history-header-actions">
@@ -8688,34 +9456,88 @@ function renderCsvHistoryTab(container) {
           <span class="bulk-kpi-sub">Bulk Scan Uploads</span>
         </div>
         <div class="bulk-kpi-card">
-          <span class="bulk-kpi-eyebrow">Karten gesamt</span>
-          <span class="bulk-kpi-value">${totalCardsTracked}</span>
-          <span class="bulk-kpi-sub">über alle CSVs</span>
+          <span class="bulk-kpi-eyebrow">Einzigartige Karten</span>
+          <span class="bulk-kpi-value">${allCardHistories.length}</span>
+          <span class="bulk-kpi-sub">${totalCardsTracked} Positionen über alle CSVs</span>
+        </div>
+      </div>
+
+      <div class="csv-view-mode-bar">
+        <div class="csv-view-mode-tabs" role="tablist" aria-label="Ansicht im CSV-Verlauf">
+          <button type="button" role="tab" class="csv-view-mode-btn ${csvHistoryViewMode === 'csvs' ? 'active' : ''}" data-csv-view-mode="csvs" aria-selected="${csvHistoryViewMode === 'csvs'}">
+            <svg width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+            </svg>
+            <span>CSV-Liste</span>
+            <span class="bulk-filter-count">${allEntries.length}</span>
+          </button>
+          <button type="button" role="tab" class="csv-view-mode-btn ${csvHistoryViewMode === 'cards' ? 'active' : ''}" data-csv-view-mode="cards" aria-selected="${csvHistoryViewMode === 'cards'}">
+            <svg width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M7 7h10M7 12h10m-7 5h7M4 7h.01M4 12h.01M4 17h.01" />
+            </svg>
+            <span>Karten-Verlauf</span>
+            <span class="bulk-filter-count">${allCardHistories.length}</span>
+          </button>
         </div>
       </div>
 
       <div class="history-toolbar">
-        <div class="bulk-filter-group" role="group" aria-label="CSV-Verlauf filtern">
-          <button type="button" class="bulk-filter-pill ${csvHistoryFilter === 'all' ? 'active' : ''}" data-csv-filter="all" aria-pressed="${csvHistoryFilter === 'all'}">
-            <span>Alle</span>
-            <span class="bulk-filter-count">${allEntries.length}</span>
-          </button>
-          <button type="button" class="bulk-filter-pill ${csvHistoryFilter === 'download' ? 'active' : ''}" data-csv-filter="download" aria-pressed="${csvHistoryFilter === 'download'}">
-            <span>Heruntergeladen</span>
-            <span class="bulk-filter-count">${downloadCount}</span>
-          </button>
-          <button type="button" class="bulk-filter-pill ${csvHistoryFilter === 'upload' ? 'active' : ''}" data-csv-filter="upload" aria-pressed="${csvHistoryFilter === 'upload'}">
-            <span>Hochgeladen</span>
-            <span class="bulk-filter-count">${uploadCount}</span>
-          </button>
-        </div>
+        ${
+          csvHistoryViewMode === 'csvs'
+            ? `
+              <div class="bulk-filter-group" role="group" aria-label="CSV-Verlauf filtern">
+                <button type="button" class="bulk-filter-pill ${csvHistoryFilter === 'all' ? 'active' : ''}" data-csv-filter="all" aria-pressed="${csvHistoryFilter === 'all'}">
+                  <span>Alle</span>
+                  <span class="bulk-filter-count">${allEntries.length}</span>
+                </button>
+                <button type="button" class="bulk-filter-pill ${csvHistoryFilter === 'download' ? 'active' : ''}" data-csv-filter="download" aria-pressed="${csvHistoryFilter === 'download'}">
+                  <span>Heruntergeladen</span>
+                  <span class="bulk-filter-count">${downloadCount}</span>
+                </button>
+                <button type="button" class="bulk-filter-pill ${csvHistoryFilter === 'upload' ? 'active' : ''}" data-csv-filter="upload" aria-pressed="${csvHistoryFilter === 'upload'}">
+                  <span>Hochgeladen</span>
+                  <span class="bulk-filter-count">${uploadCount}</span>
+                </button>
+              </div>
+            `
+            : `
+              <div class="bulk-filter-group" role="group" aria-label="Karten-Verlauf filtern">
+                <button type="button" class="bulk-filter-pill ${csvCardHistoryFilter === 'all' ? 'active' : ''}" data-card-history-filter="all" aria-pressed="${csvCardHistoryFilter === 'all'}">
+                  <span>Alle Karten</span>
+                  <span class="bulk-filter-count">${allCardHistories.length}</span>
+                </button>
+                <button type="button" class="bulk-filter-pill ${csvCardHistoryFilter === 'multi' ? 'active' : ''}" data-card-history-filter="multi" aria-pressed="${csvCardHistoryFilter === 'multi'}">
+                  <span>Mehrfach (2+)</span>
+                  <span class="bulk-filter-count">${multiCardCount}</span>
+                </button>
+                <button type="button" class="bulk-filter-pill ${csvCardHistoryFilter === 'manual' ? 'active' : ''}" data-card-history-filter="manual" aria-pressed="${csvCardHistoryFilter === 'manual'}">
+                  <span>Manuell</span>
+                  <span class="bulk-filter-count">${manualCardHistoryCount}</span>
+                </button>
+                ${
+                  buyInCardHistoryCount > 0
+                    ? `
+                      <button type="button" class="bulk-filter-pill ${csvCardHistoryFilter === 'buyin' ? 'active' : ''}" data-card-history-filter="buyin" aria-pressed="${csvCardHistoryFilter === 'buyin'}">
+                        <span>Mit EK</span>
+                        <span class="bulk-filter-count">${buyInCardHistoryCount}</span>
+                      </button>
+                    `
+                    : ''
+                }
+              </div>
+            `
+        }
 
         <div class="history-search-box">
           <input
             type="search"
             id="csv-history-search-input"
             class="history-search-input"
-            placeholder="Nach Name, Datei, Datum oder Karte suchen..."
+            placeholder="${
+              csvHistoryViewMode === 'csvs'
+                ? 'Nach Name, Datei, Datum oder beliebiger Karte suchen...'
+                : 'Nach Karte, Code, Set oder Stream suchen...'
+            }"
             value="${escapeHtmlText(csvHistorySearch)}"
             aria-label="CSV-Verlauf durchsuchen"
           />
@@ -8724,158 +9546,208 @@ function renderCsvHistoryTab(container) {
 
       <div id="csv-history-list" class="csv-history-list">
         ${
-          filteredEntries.length === 0
-            ? `
-              <div class="history-empty-state">
-                <svg style="width: 44px; height: 44px; color: #71717a; margin: 0 auto 12px; display: block;" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 24 24">
-                  <path stroke-linecap="round" stroke-linejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-                </svg>
-                <h3>${allEntries.length === 0 ? 'Noch keine CSVs im Verlauf' : 'Keine passenden CSV-Einträge gefunden'}</h3>
-                <p>${
-                  allEntries.length === 0
-                    ? 'Sobald du im Tab „Bulk Scan / CSV“ eine CSV hochlädst oder herunterlädst, wird sie hier automatisch mit Datum gespeichert.'
-                    : 'Passe den Suchbegriff oder Filter an, um deine Einträge anzuzeigen.'
-                }</p>
-              </div>
-            `
-            : filteredEntries
-                .map((entry) => {
-                  const isEditing = editingCsvHistoryId === entry.id;
-                  const isDownload = entry.actionType === 'download';
-                  const uploadedStr = formatGermanDateTime(entry.uploadedAt);
-                  const downloadedStr = formatGermanDateTime(entry.downloadedAt);
-                  const customDateFormatted = formatGermanDateOnly(entry.customDate);
+          csvHistoryViewMode === 'cards'
+            ? renderCsvCardHistoryListHtml(filteredCardHistories)
+            : filteredEntries.length === 0
+              ? `
+                <div class="history-empty-state">
+                  <svg style="width: 44px; height: 44px; color: #71717a; margin: 0 auto 12px; display: block;" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                  </svg>
+                  <h3>${allEntries.length === 0 ? 'Noch keine CSVs im Verlauf' : 'Keine passenden CSV-Einträge gefunden'}</h3>
+                  <p>${
+                    allEntries.length === 0
+                      ? 'Sobald du im Tab „Bulk Scan / CSV“ eine CSV hochlädst oder herunterlädst, wird sie hier automatisch mit Datum und Kartenpreisen gespeichert.'
+                      : 'Passe den Suchbegriff oder Filter an, um deine Einträge anzuzeigen.'
+                  }</p>
+                </div>
+              `
+              : filteredEntries
+                  .map((entry) => {
+                    const isEditing = editingCsvHistoryId === entry.id;
+                    const isDownload = entry.actionType === 'download';
+                    const uploadedStr = formatGermanDateTime(entry.uploadedAt);
+                    const downloadedStr = formatGermanDateTime(entry.downloadedAt);
+                    const customDateFormatted = formatGermanDateOnly(entry.customDate);
+                    const summary = entrySummaryMap.get(entry.id) || { cards: [], pricedCount: 0, manualCount: 0, totalVal: 0 };
+                    const canOpenDetail = summary.cards.length > 0 || entry.hasCards || entry.hasContent;
 
-                  return `
-                    <article class="csv-history-card ${isDownload ? 'is-download' : 'is-upload'}" data-entry-id="${escapeHtmlText(entry.id)}">
-                      <div class="csv-history-card-main">
-                        <div class="csv-history-top-row">
-                          <div class="csv-history-title-wrap">
-                            ${
-                              isEditing
-                                ? `
-                                  <div class="csv-rename-inline">
-                                    <input
-                                      type="text"
-                                      class="csv-rename-input"
-                                      data-rename-input="${escapeHtmlText(entry.id)}"
-                                      value="${escapeHtmlText(entry.displayName)}"
-                                      aria-label="Eintrag umbenennen"
-                                    />
-                                    <button type="button" class="shadcn-btn shadcn-btn-primary csv-mini-btn" data-action="save-rename" data-id="${escapeHtmlText(entry.id)}">Speichern</button>
-                                    <button type="button" class="shadcn-btn shadcn-btn-secondary csv-mini-btn" data-action="cancel-rename" data-id="${escapeHtmlText(entry.id)}">Abbrechen</button>
-                                  </div>
-                                `
-                                : `
-                                  <div class="csv-title-line">
-                                    <h3 class="csv-entry-title">${escapeHtmlText(entry.displayName)}</h3>
-                                    <span class="csv-type-pill ${isDownload ? 'is-download' : 'is-upload'}">
-                                      ${isDownload ? 'Heruntergeladen' : 'Hochgeladen'}
-                                    </span>
-                                    <span class="csv-source-pill">${escapeHtmlText(entry.sourceType)}</span>
-                                    <span class="csv-count-pill">${entry.cardCount} Karten</span>
-                                  </div>
-                                  <div class="csv-filename-sub" title="Original-Dateiname bleibt unverändert">
-                                    Datei: <code>${escapeHtmlText(entry.fileName)}</code>
-                                  </div>
-                                `
-                            }
-                          </div>
-
-                          <div class="csv-history-actions">
-                            ${
-                              entry.hasContent
-                                ? `
-                                  <button type="button" class="shadcn-btn shadcn-btn-secondary csv-mini-btn" data-action="download" data-id="${escapeHtmlText(entry.id)}" title="CSV erneut herunterladen">
-                                    <svg style="width: 14px; height: 14px;" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-                                      <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
-                                    </svg>
-                                    CSV
-                                  </button>
-                                  <button type="button" class="shadcn-btn shadcn-btn-secondary csv-mini-btn" data-action="load-bulk" data-id="${escapeHtmlText(entry.id)}" title="CSV im Bulk Scan öffnen">
-                                    In Bulk Scan
-                                  </button>
-                                `
-                                : ''
-                            }
-                            ${
-                              !isEditing
-                                ? `
-                                  <button type="button" class="shadcn-btn shadcn-btn-secondary csv-mini-btn" data-action="start-rename" data-id="${escapeHtmlText(entry.id)}" title="Eintrag umbenennen">
-                                    Umbenennen
-                                  </button>
-                                `
-                                : ''
-                            }
-                            <button type="button" class="shadcn-btn shadcn-btn-secondary csv-mini-btn csv-btn-danger" data-action="delete" data-id="${escapeHtmlText(entry.id)}" title="Eintrag entfernen" aria-label="Eintrag löschen">
-                              ✕
-                            </button>
-                          </div>
-                        </div>
-
-                        <div class="csv-meta-grid">
-                          <div class="csv-meta-item">
-                            <span class="csv-meta-label">Hochgeladen am</span>
-                            <span class="csv-meta-value">${escapeHtmlText(uploadedStr)}</span>
-                          </div>
-                          ${
-                            entry.downloadedAt
-                              ? `
-                                <div class="csv-meta-item">
-                                  <span class="csv-meta-label">Heruntergeladen am</span>
-                                  <span class="csv-meta-value">${escapeHtmlText(downloadedStr)}</span>
-                                </div>
-                              `
-                              : ''
-                          }
-                          <div class="csv-meta-item is-date-assign">
-                            <label class="csv-meta-label" for="csv-date-${escapeHtmlText(entry.id)}">
-                              Zugewiesenes Datum (Eintrag)
-                            </label>
-                            <div class="csv-date-control-row">
-                              <input
-                                type="date"
-                                id="csv-date-${escapeHtmlText(entry.id)}"
-                                class="csv-date-input"
-                                data-date-id="${escapeHtmlText(entry.id)}"
-                                min="2000-01-01"
-                                max="2099-12-31"
-                                value="${escapeHtmlText(entry.customDate || '')}"
-                              />
+                    return `
+                      <article class="csv-history-card ${isDownload ? 'is-download' : 'is-upload'} ${canOpenDetail ? 'is-inspectable' : ''}" data-entry-id="${escapeHtmlText(entry.id)}" title="${canOpenDetail ? 'Doppelklick zum Öffnen der Karten & Preise' : ''}">
+                        <div class="csv-history-card-main">
+                          <div class="csv-history-top-row">
+                            <div class="csv-history-title-wrap">
                               ${
-                                customDateFormatted
+                                isEditing
                                   ? `
-                                    <span class="csv-assigned-date-badge">${escapeHtmlText(customDateFormatted)}</span>
-                                    <button type="button" class="csv-date-clear-btn" data-action="clear-date" data-id="${escapeHtmlText(entry.id)}" title="Datum entfernen" aria-label="Zugewiesenes Datum entfernen">✕</button>
+                                    <div class="csv-rename-inline">
+                                      <input
+                                        type="text"
+                                        class="csv-rename-input"
+                                        data-rename-input="${escapeHtmlText(entry.id)}"
+                                        value="${escapeHtmlText(entry.displayName)}"
+                                        aria-label="Eintrag umbenennen"
+                                      />
+                                      <button type="button" class="shadcn-btn shadcn-btn-primary csv-mini-btn" data-action="save-rename" data-id="${escapeHtmlText(entry.id)}">Speichern</button>
+                                      <button type="button" class="shadcn-btn shadcn-btn-secondary csv-mini-btn" data-action="cancel-rename" data-id="${escapeHtmlText(entry.id)}">Abbrechen</button>
+                                    </div>
                                   `
-                                  : `<span class="csv-date-hint">Optional zuweisen</span>`
+                                  : `
+                                    <div class="csv-title-line">
+                                      <h3 class="csv-entry-title">${escapeHtmlText(entry.displayName)}</h3>
+                                      <span class="csv-type-pill ${isDownload ? 'is-download' : 'is-upload'}">
+                                        ${isDownload ? 'Heruntergeladen' : 'Hochgeladen'}
+                                      </span>
+                                      <span class="csv-source-pill">${escapeHtmlText(entry.sourceType)}</span>
+                                      <span class="csv-count-pill">${entry.cardCount} Karten</span>
+                                      ${
+                                        summary.pricedCount > 0
+                                          ? `<span class="csv-value-pill">${escapeHtmlText(formatBulkEuro(summary.totalVal))}</span>`
+                                          : ''
+                                      }
+                                      ${
+                                        summary.manualCount > 0
+                                          ? `<span class="csv-price-source-pill is-manual">${summary.manualCount} manuell</span>`
+                                          : ''
+                                      }
+                                    </div>
+                                    <div class="csv-filename-sub" title="Original-Dateiname bleibt unverändert">
+                                      Datei: <code>${escapeHtmlText(entry.fileName)}</code>
+                                      ${
+                                        canOpenDetail
+                                          ? `<span class="csv-dblclick-hint">· Doppelklick für Karten &amp; Preise</span>`
+                                          : ''
+                                      }
+                                    </div>
+                                  `
                               }
                             </div>
-                          </div>
-                        </div>
 
-                        ${
-                          entry.previewCards && entry.previewCards.length > 0
-                            ? `
-                              <div class="csv-preview-chips">
-                                ${entry.previewCards
-                                  .slice(0, 5)
-                                  .map((c) => `<span class="csv-preview-chip">${escapeHtmlText(c)}</span>`)
-                                  .join('')}
+                            <div class="csv-history-actions">
+                              ${
+                                canOpenDetail
+                                  ? `
+                                    <button type="button" class="shadcn-btn shadcn-btn-primary csv-mini-btn" data-action="open-detail" data-id="${escapeHtmlText(entry.id)}" title="Alle Karten & hinterlegte Preise ansehen">
+                                      <svg style="width: 14px; height: 14px;" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                                        <path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h10" />
+                                      </svg>
+                                      Karten
+                                    </button>
+                                  `
+                                  : ''
+                              }
+                              ${
+                                entry.hasContent
+                                  ? `
+                                    <button type="button" class="shadcn-btn shadcn-btn-secondary csv-mini-btn" data-action="download" data-id="${escapeHtmlText(entry.id)}" title="CSV erneut herunterladen">
+                                      <svg style="width: 14px; height: 14px;" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                                        <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+                                      </svg>
+                                      CSV
+                                    </button>
+                                    <button type="button" class="shadcn-btn shadcn-btn-secondary csv-mini-btn" data-action="load-bulk" data-id="${escapeHtmlText(entry.id)}" title="CSV im Bulk Scan öffnen">
+                                      In Bulk Scan
+                                    </button>
+                                  `
+                                  : ''
+                              }
+                              ${
+                                !isEditing
+                                  ? `
+                                    <button type="button" class="shadcn-btn shadcn-btn-secondary csv-mini-btn" data-action="start-rename" data-id="${escapeHtmlText(entry.id)}" title="Eintrag umbenennen">
+                                      Umbenennen
+                                    </button>
+                                  `
+                                  : ''
+                              }
+                              <button type="button" class="shadcn-btn shadcn-btn-secondary csv-mini-btn csv-btn-danger" data-action="delete" data-id="${escapeHtmlText(entry.id)}" title="Eintrag entfernen" aria-label="Eintrag löschen">
+                                ✕
+                              </button>
+                            </div>
+                          </div>
+
+                          <div class="csv-meta-grid">
+                            <div class="csv-meta-item">
+                              <span class="csv-meta-label">Hochgeladen am</span>
+                              <span class="csv-meta-value">${escapeHtmlText(uploadedStr)}</span>
+                            </div>
+                            ${
+                              entry.downloadedAt
+                                ? `
+                                  <div class="csv-meta-item">
+                                    <span class="csv-meta-label">Heruntergeladen am</span>
+                                    <span class="csv-meta-value">${escapeHtmlText(downloadedStr)}</span>
+                                  </div>
+                                `
+                                : ''
+                            }
+                            <div class="csv-meta-item is-date-assign">
+                              <label class="csv-meta-label" for="csv-date-${escapeHtmlText(entry.id)}">
+                                Zugewiesenes Datum (Eintrag)
+                              </label>
+                              <div class="csv-date-control-row">
+                                <input
+                                  type="date"
+                                  id="csv-date-${escapeHtmlText(entry.id)}"
+                                  class="csv-date-input"
+                                  data-date-id="${escapeHtmlText(entry.id)}"
+                                  min="2000-01-01"
+                                  max="2099-12-31"
+                                  value="${escapeHtmlText(entry.customDate || '')}"
+                                />
                                 ${
-                                  entry.cardCount > entry.previewCards.length
-                                    ? `<span class="csv-preview-chip is-more">+${entry.cardCount - entry.previewCards.length} weitere</span>`
-                                    : ''
+                                  customDateFormatted
+                                    ? `
+                                      <span class="csv-assigned-date-badge">${escapeHtmlText(customDateFormatted)}</span>
+                                      <button type="button" class="csv-date-clear-btn" data-action="clear-date" data-id="${escapeHtmlText(entry.id)}" title="Datum entfernen" aria-label="Zugewiesenes Datum entfernen">✕</button>
+                                    `
+                                    : `<span class="csv-date-hint">Optional zuweisen</span>`
                                 }
                               </div>
-                            `
-                            : ''
-                        }
-                      </div>
-                    </article>
-                  `;
-                })
-                .join('')
+                            </div>
+                          </div>
+
+                          ${
+                            summary.cards.length > 0
+                              ? `
+                                <div class="csv-preview-chips">
+                                  ${summary.cards
+                                    .slice(0, 5)
+                                    .map((c) => `
+                                      <span class="csv-preview-chip">
+                                        ${escapeHtmlText(c.name)}
+                                        ${c.price !== null ? `<strong class="csv-preview-chip-price">${escapeHtmlText(formatBulkEuro(c.price))}</strong>` : ''}
+                                      </span>
+                                    `)
+                                    .join('')}
+                                  ${
+                                    summary.cards.length > 5
+                                      ? `<button type="button" class="csv-preview-chip is-more is-clickable" data-action="open-detail" data-id="${escapeHtmlText(entry.id)}">+${summary.cards.length - 5} weitere ansehen</button>`
+                                      : ''
+                                  }
+                                </div>
+                              `
+                              : entry.previewCards && entry.previewCards.length > 0
+                                ? `
+                                  <div class="csv-preview-chips">
+                                    ${entry.previewCards
+                                      .slice(0, 5)
+                                      .map((c) => `<span class="csv-preview-chip">${escapeHtmlText(c)}</span>`)
+                                      .join('')}
+                                    ${
+                                      entry.cardCount > entry.previewCards.length
+                                        ? `<span class="csv-preview-chip is-more">+${entry.cardCount - entry.previewCards.length} weitere</span>`
+                                        : ''
+                                    }
+                                  </div>
+                                `
+                                : ''
+                          }
+                        </div>
+                      </article>
+                    `;
+                  })
+                  .join('')
         }
       </div>
     </div>
@@ -8901,10 +9773,28 @@ function renderCsvHistoryTab(container) {
     navigate('/bulk-scan');
   });
 
-  // Filter buttons
+  // View mode tabs (CSVs vs Karten-Verlauf)
+  wrapper.querySelectorAll('[data-csv-view-mode]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      csvHistoryViewMode = btn.getAttribute('data-csv-view-mode') || 'csvs';
+      csvCardHistoryLimit = 80;
+      renderCsvHistoryTab(container);
+    });
+  });
+
+  // Filter buttons (CSVs mode)
   wrapper.querySelectorAll('[data-csv-filter]').forEach((btn) => {
     btn.addEventListener('click', () => {
       csvHistoryFilter = btn.getAttribute('data-csv-filter') || 'all';
+      renderCsvHistoryTab(container);
+    });
+  });
+
+  // Filter buttons (Cards mode)
+  wrapper.querySelectorAll('[data-card-history-filter]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      csvCardHistoryFilter = btn.getAttribute('data-card-history-filter') || 'all';
+      csvCardHistoryLimit = 80;
       renderCsvHistoryTab(container);
     });
   });
@@ -8914,6 +9804,7 @@ function renderCsvHistoryTab(container) {
   if (searchInp) {
     searchInp.addEventListener('input', (e) => {
       csvHistorySearch = e.target.value;
+      csvCardHistoryLimit = 80;
       const cursorPos = e.target.selectionStart;
       renderCsvHistoryTab(container);
       const nextInp = container.querySelector('#csv-history-search-input');
@@ -9015,10 +9906,54 @@ function renderCsvHistoryTab(container) {
     });
   });
 
-  // Delegated card actions
+  // Delegated card actions & double-click handler
   const listEl = wrapper.querySelector('#csv-history-list');
   if (listEl) {
+    // Double-click on a CSV entry card opens the per-card price detail dialog
+    listEl.addEventListener('dblclick', (e) => {
+      const cardEl = e.target.closest('.csv-history-card[data-entry-id]');
+      if (!cardEl) return;
+      if (e.target.closest('button, input, label, a, select, textarea, .csv-rename-inline, .csv-date-control-row')) {
+        return;
+      }
+      const id = cardEl.getAttribute('data-entry-id');
+      if (!id || editingCsvHistoryId === id) return;
+      try {
+        window.getSelection()?.removeAllRanges();
+      } catch {}
+      openCsvHistoryDetailModal(id);
+    });
+
     listEl.addEventListener('click', (e) => {
+      // Load more cards in Karten-Verlauf
+      const loadMoreBtn = e.target.closest('#btn-card-history-load-more');
+      if (loadMoreBtn) {
+        csvCardHistoryLimit += 80;
+        renderCsvHistoryTab(container);
+        return;
+      }
+
+      // Open image lightbox from Karten-Verlauf
+      const thumbBtn = e.target.closest('[data-card-history-img]');
+      if (thumbBtn) {
+        openCsvDetailImageLightbox(
+          thumbBtn.getAttribute('data-card-history-img'),
+          thumbBtn.getAttribute('data-card-history-title') || 'Kartenbild'
+        );
+        return;
+      }
+
+      // Jump from a stream chip in Karten-Verlauf directly into that CSV detail modal
+      const jumpChip = e.target.closest('[data-open-csv-entry]');
+      if (jumpChip) {
+        const targetEntryId = jumpChip.getAttribute('data-open-csv-entry');
+        const targetCardKey = jumpChip.getAttribute('data-highlight-card') || '';
+        if (targetEntryId) {
+          openCsvHistoryDetailModal(targetEntryId, { highlightCardKey: targetCardKey });
+        }
+        return;
+      }
+
       const btn = e.target.closest('[data-action]');
       if (!btn) return;
       const action = btn.getAttribute('data-action');
@@ -9026,7 +9961,9 @@ function renderCsvHistoryTab(container) {
       const entry = getCsvHistoryEntries().find((item) => item.id === id);
       if (!entry) return;
 
-      if (action === 'download') {
+      if (action === 'open-detail') {
+        openCsvHistoryDetailModal(id);
+      } else if (action === 'download') {
         if (downloadCsvHistoryEntry(entry)) {
           showToast(`"${entry.displayName}" wird heruntergeladen...`);
         } else {
@@ -9072,6 +10009,125 @@ function renderCsvHistoryTab(container) {
       }
     });
   }
+}
+
+function renderCsvCardHistoryListHtml(filteredCards) {
+  if (!filteredCards || filteredCards.length === 0) {
+    return `
+      <div class="history-empty-state">
+        <svg style="width: 44px; height: 44px; color: #71717a; margin: 0 auto 12px; display: block;" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M7 7h10M7 12h10m-7 5h7M4 7h.01M4 12h.01M4 17h.01" />
+        </svg>
+        <h3>Keine passenden Karten im Verlauf</h3>
+        <p>Passe den Filter oder Suchbegriff an, oder importiere eine CSV im Bulk Scan.</p>
+      </div>
+    `;
+  }
+
+  const slice = filteredCards.slice(0, csvCardHistoryLimit);
+  const cardsHtml = slice
+    .map((card) => {
+      const safeThumb = card.imageUrl ? getProxiedImageSrc(card.imageUrl) || card.imageUrl : null;
+      const showRange =
+        card.minPrice !== null &&
+        card.maxPrice !== null &&
+        Math.abs(card.maxPrice - card.minPrice) >= 0.01;
+
+      const occChipsHtml = card.occurrences
+        .map((occ) => {
+          const dateLabel = occ.customDate
+            ? formatGermanDateOnly(occ.customDate)
+            : formatGermanDateTime(occ.effectiveIsoDate);
+          return `
+            <button
+              type="button"
+              class="csv-card-occ-chip"
+              data-open-csv-entry="${escapeHtmlText(occ.entryId)}"
+              data-highlight-card="${escapeHtmlText(card.key)}"
+              title="CSV „${escapeHtmlText(occ.displayName)}“ mit dieser Karte öffnen"
+            >
+              <span class="csv-card-occ-date">${escapeHtmlText(dateLabel)}</span>
+              <span class="csv-card-occ-name">${escapeHtmlText(occ.displayName)}</span>
+              <span class="csv-card-occ-price ${occ.price === null ? 'is-empty' : ''} ${occ.priceSource === 'manual' ? 'is-manual' : ''}">
+                ${occ.price !== null ? escapeHtmlText(formatBulkEuro(occ.price)) : '—'}
+              </span>
+              ${renderCsvPriceSourceBadge(occ.priceSource)}
+              ${occ.buyInPrice !== null ? `<span class="csv-detail-ek-pill">EK ${escapeHtmlText(formatBulkEuro(occ.buyInPrice))}</span>` : ''}
+              ${occ.soldPrice !== null ? `<span class="csv-detail-sold-pill">Verkauft ${escapeHtmlText(formatBulkEuro(occ.soldPrice))}</span>` : ''}
+            </button>
+          `;
+        })
+        .join('');
+
+      return `
+        <article class="csv-card-history-item">
+          <div class="csv-card-history-top">
+            <div class="csv-card-history-identity">
+              ${
+                safeThumb
+                  ? `<button type="button" class="csv-detail-thumb-btn" data-card-history-img="${escapeHtmlText(card.imageUrl)}" data-card-history-title="${escapeHtmlText(card.name)}" aria-label="Bild von ${escapeHtmlText(card.name)} vergrößern">
+                       <img src="${escapeHtmlText(safeThumb)}" alt="" class="csv-detail-thumb" loading="lazy" />
+                     </button>`
+                  : `<div class="csv-detail-thumb-placeholder" aria-hidden="true">${escapeHtmlText((card.name || 'K').slice(0, 2).toUpperCase())}</div>`
+              }
+              <div class="csv-card-history-info">
+                <div class="csv-card-history-name-row">
+                  <h3 class="csv-card-history-name">${escapeHtmlText(card.name)}</h3>
+                  <span class="csv-count-pill">${card.occurrenceCount}× im Verlauf</span>
+                </div>
+                <div class="csv-detail-card-sub">
+                  ${card.code ? `<code class="csv-detail-code">${escapeHtmlText(card.code)}</code>` : ''}
+                  ${card.set ? `<span class="csv-detail-set">${escapeHtmlText(card.set)}</span>` : ''}
+                  ${card.nameEn ? `<span class="csv-detail-set">${escapeHtmlText(card.nameEn)}</span>` : ''}
+                </div>
+              </div>
+            </div>
+
+            <div class="csv-card-history-price-summary">
+              <div class="csv-detail-price-wrap">
+                <span class="csv-detail-price-val ${card.latestPrice === null ? 'is-empty' : ''} ${card.latestPriceSource === 'manual' ? 'is-manual' : ''}">
+                  ${card.latestPrice !== null ? escapeHtmlText(formatBulkEuro(card.latestPrice)) : '—'}
+                </span>
+                ${renderCsvPriceSourceBadge(card.latestPriceSource)}
+                ${
+                  card.latestPrice !== null && card.previousPrice !== null
+                    ? formatCsvHistoryDeltaBadge(card.latestPrice, card.previousPrice)
+                    : ''
+                }
+              </div>
+              <div class="csv-card-history-range">
+                ${
+                  showRange
+                    ? `Spanne: ${escapeHtmlText(formatBulkEuro(card.minPrice))} – ${escapeHtmlText(formatBulkEuro(card.maxPrice))}`
+                    : card.latestBuyIn !== null
+                      ? `Letzter EK: ${escapeHtmlText(formatBulkEuro(card.latestBuyIn))}`
+                      : 'Letzter hinterlegter Preis'
+                }
+              </div>
+            </div>
+          </div>
+
+          <div class="csv-card-occ-list">
+            ${occChipsHtml}
+          </div>
+        </article>
+      `;
+    })
+    .join('');
+
+  const remaining = filteredCards.length - slice.length;
+  const loadMoreHtml =
+    remaining > 0
+      ? `
+        <div class="csv-card-history-more-wrap">
+          <button type="button" class="shadcn-btn shadcn-btn-secondary" id="btn-card-history-load-more">
+            Weitere ${Math.min(80, remaining)} von ${remaining} Karten anzeigen
+          </button>
+        </div>
+      `
+      : '';
+
+  return cardsHtml + loadMoreHtml;
 }
 
 // RENDER: Bewertungen Tab (Upvotes / Favoriten & Downvotes – synchronisiert mit Kenzo Tool)
@@ -9377,6 +10433,9 @@ async function renderStreamOverlayTab(container) {
   streamOverlayInstance = new StreamOverlay(wrapper, {
     onChange: (queue, index) => {
       syncStreamQueueToSupabase(queue, index);
+      if (activeStreamHistoryEntryId && Array.isArray(queue) && queue.length > 0) {
+        scheduleSyncCsvHistoryCards(activeStreamHistoryEntryId, queue);
+      }
     },
     onSyncRequest: async () => {
       await Promise.all([
