@@ -300,6 +300,21 @@ export function sortCardTags(tags) {
   });
 }
 
+function dedupeTagsPreserveOrder(tags) {
+  if (!Array.isArray(tags) || tags.length === 0) return [];
+  const seen = new Set();
+  const out = [];
+  for (const t of tags) {
+    const clean = String(t || '').trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+  }
+  return out;
+}
+
 export function sanitizeCardTagsList(rawTags, { game = '' } = {}) {
   if (!Array.isArray(rawTags) || rawTags.length === 0) return [];
   const out = [];
@@ -307,7 +322,7 @@ export function sanitizeCardTagsList(rawTags, { game = '' } = {}) {
     const norm = normalizeCardTag(t, { allowCustom: true, game });
     if (norm) out.push(norm);
   }
-  return sortCardTags(out).slice(0, 12);
+  return dedupeTagsPreserveOrder(out).slice(0, 12);
 }
 
 export function encodeTagForSku(tag) {
@@ -341,11 +356,11 @@ export function encodeTagsIntoSku(baseSku, tags, fallbackBaseSku = '') {
     return cleanBase;
   }
 
-  const sorted = sortCardTags(tags);
+  const ordered = dedupeTagsPreserveOrder(tags);
   const seen = new Set();
   const encodedTokens = [];
 
-  for (const tag of sorted) {
+  for (const tag of ordered) {
     const token = encodeTagForSku(tag);
     if (!token) continue;
     const key = token.toLowerCase();
@@ -383,7 +398,7 @@ export function decodeTagsFromSku(sku, { game = '' } = {}) {
 
   return {
     baseSku,
-    tags: sortCardTags(decoded),
+    tags: dedupeTagsPreserveOrder(decoded),
   };
 }
 
@@ -679,6 +694,115 @@ export function getEffectiveCardTags(card) {
   return [];
 }
 
+/**
+ * Fallback for legacy CSVs (exported without SKU tags): infers a configured Kartentyp tag
+ * (e.g. "AR High Value") by matching the CSV Stückpreis (buyInPrice) + title base tag against saved Kartentypen.
+ */
+export function inferCardTypeTagFromBuyIn(buyInPrice, baseTags = [], configuredCardTypes = []) {
+  const ek = Number(buyInPrice);
+  if (!Number.isFinite(ek) || ek <= 0 || !Array.isArray(configuredCardTypes) || configuredCardTypes.length === 0) {
+    return null;
+  }
+
+  const matches = configuredCardTypes.filter(
+    (ct) => ct && typeof ct.name === 'string' && Number.isFinite(Number(ct.ekNet)) && Math.abs(Number(ct.ekNet) - ek) <= 0.02
+  );
+  if (matches.length === 0) return null;
+  if (matches.length === 1) return matches[0].name.trim();
+
+  // Multiple Kartentypen share the same EK (e.g. "AR High Value" & "R Holo High Value" both 8,68 €):
+  // disambiguate using base tags detected from title/description.
+  const baseLower = (Array.isArray(baseTags) ? baseTags : []).map((t) => String(t || '').trim().toLowerCase()).filter(Boolean);
+  let best = null;
+  let bestScore = 0;
+
+  for (const ct of matches) {
+    const nameLower = ct.name.trim().toLowerCase();
+    const tokens = nameLower.split(/[\s\-_/]+/).filter(Boolean);
+    let score = 0;
+    for (const bt of baseLower) {
+      if (nameLower === bt) score += 10;
+      else if (tokens[0] === bt) score += 6;
+      else if (tokens.includes(bt)) score += 3;
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      best = ct.name.trim();
+    }
+  }
+
+  return bestScore > 0 ? best : null;
+}
+
+/**
+ * Prepares tags for clean UI display:
+ * - Preserves authoritative ScanConverter3000 tag order (with Value / High-Value tags always first)
+ * - Suppresses redundant plain base tags when a more specific compound tag is present
+ *   (e.g. "AR High Value" suppresses plain "AR"; "R Holo High Value" suppresses "R" & "Holo"; "RR High" suppresses "RR")
+ */
+export function getDisplayCardTags(tags) {
+  const deduped = dedupeTagsPreserveOrder(tags);
+  if (deduped.length <= 1) return deduped;
+
+  // Hoist any Value / High-Value tier tags to the very front while preserving relative order of all other tags
+  const valueTier = [];
+  const otherTier = [];
+  for (const t of deduped) {
+    if (getCardTagDefinition(t).tier === 'value') valueTier.push(t);
+    else otherTier.push(t);
+  }
+  const ordered = [...valueTier, ...otherTier];
+
+  const suppressed = new Set();
+  for (const tag of ordered) {
+    const clean = tag.trim();
+    const lower = clean.toLowerCase();
+
+    // 1. "<Prefix> High Value" -> suppress exact "<Prefix>" and its individual base rarity/foil tokens
+    const hvMatch = clean.match(/^(.+?)\s+high[\s-]?value$/i);
+    if (hvMatch) {
+      const prefix = hvMatch[1].trim();
+      suppressed.add(prefix.toLowerCase());
+      for (const part of prefix.split(/\s+/)) {
+        const normPart = normalizeCardTag(part, { allowCustom: false });
+        if (normPart) suppressed.add(normPart.toLowerCase());
+        else suppressed.add(part.toLowerCase());
+      }
+      if (/\btag[\s-]?team\b/i.test(prefix)) {
+        suppressed.add('rr');
+        suppressed.add('rr tag team');
+      }
+      continue;
+    }
+
+    // 2. "RR Tag Team" -> suppress plain "RR"
+    if (lower === 'rr tag team') {
+      suppressed.add('rr');
+      continue;
+    }
+
+    // 3. Multi-word custom EK/card-type tag starting with a known base tag (e.g. "RR High", "R Holo", "AR 1500 Yen")
+    const parts = clean.split(/\s+/);
+    if (parts.length >= 2 && getCardTagDefinition(clean).tier === 'custom') {
+      const firstNorm = normalizeCardTag(parts[0], { allowCustom: false });
+      if (firstNorm) suppressed.add(firstNorm.toLowerCase());
+      for (let i = 1; i < parts.length; i++) {
+        const partNorm = normalizeCardTag(parts[i], { allowCustom: false });
+        if (partNorm && (partNorm === 'Holo' || partNorm === 'GX' || partNorm === 'EX')) {
+          suppressed.add(partNorm.toLowerCase());
+        }
+      }
+    }
+  }
+
+  return ordered.filter((t) => {
+    const key = t.toLowerCase();
+    // Never suppress a value/High-Value tag itself
+    if (getCardTagDefinition(t).tier === 'value') return true;
+    return !suppressed.has(key);
+  });
+}
+
 function escapeTagHtml(str) {
   return String(str ?? '')
     .replace(/&/g, '&amp;')
@@ -696,8 +820,8 @@ const VALUE_GEM_ICON_SVG = `<svg class="tcg-tag-pill-icon" viewBox="0 0 24 24" f
  * @param {{ size?: 'sm' | 'md' | 'lg', maxVisible?: number, tagSource?: string | null, wrapperClass?: string }} [options]
  */
 export function renderCardTagPillsHtml(tags, options = {}) {
-  const sorted = sortCardTags(tags);
-  if (sorted.length === 0) return '';
+  const displayTags = getDisplayCardTags(tags);
+  if (displayTags.length === 0) return '';
 
   const {
     size = 'sm',
@@ -706,8 +830,8 @@ export function renderCardTagPillsHtml(tags, options = {}) {
     wrapperClass = '',
   } = options;
 
-  const visible = sorted.slice(0, maxVisible);
-  const hidden = sorted.slice(maxVisible);
+  const visible = displayTags.slice(0, maxVisible);
+  const hidden = displayTags.slice(maxVisible);
   const sourceSuffix =
     tagSource === 'sku'
       ? ' · ScanConverter Tag'

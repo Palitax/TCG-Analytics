@@ -6,7 +6,8 @@
 
 import { getGermanCardDetails } from './tcg-translations.js';
 import { parseLocalizedNumber } from './whatnot-calculator.js';
-import { resolveCardTagsFromCsvRow } from './card-tags.js';
+import { resolveCardTagsFromCsvRow, inferCardTypeTagFromBuyIn } from './card-tags.js';
+import { getCardTypes } from './card-types.js';
 
 export const WHATNOT_COLUMNS = [
   'Kategorie',
@@ -888,6 +889,16 @@ export function normalizeScanData(parsedCSV) {
       isBooster: isBoosterItem,
     });
 
+    let resolvedTags = tagResolution.tags;
+    let resolvedTagSource = tagResolution.tagSource;
+    if (!isBoosterItem && resolvedTagSource !== 'sku' && buyInPrice !== null) {
+      const inferredFromEk = inferCardTypeTagFromBuyIn(buyInPrice, resolvedTags, getCardTypes());
+      if (inferredFromEk && !resolvedTags.some((t) => t.toLowerCase() === inferredFromEk.toLowerCase())) {
+        resolvedTags = [inferredFromEk, ...resolvedTags];
+        resolvedTagSource = 'ek';
+      }
+    }
+
     // 7. Structured Whatnot Object (for storage & re-export)
     const whatnotObject = {
       kategorie: wKategorie,
@@ -951,8 +962,8 @@ export function normalizeScanData(parsedCSV) {
       buyInSource: buyInPrice !== null ? 'csv' : null,
       quantity: wMenge,
       tcg: detectedTcg,
-      tags: tagResolution.tags,
-      tagSource: tagResolution.tagSource,
+      tags: resolvedTags,
+      tagSource: resolvedTagSource,
       detectedCode,
       detectedName,
       status: detectedCode ? 'matched' : 'needs_review',
