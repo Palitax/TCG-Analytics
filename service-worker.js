@@ -594,30 +594,24 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                 : null;
 
         if (effectiveScannedPrice !== null && !isNaN(effectiveScannedPrice)) {
-          let prevHistoryRecord = null;
-          if (shouldUpload) {
-            prevHistoryRecord = latestRecordBeforeScan || null;
-          } else if (latestRecordBeforeScan) {
-            const latestBeforePrice = parseFloat(latestRecordBeforeScan.price);
-            if (!isNaN(latestBeforePrice) && Math.abs(effectiveScannedPrice - latestBeforePrice) > 0.004) {
-              prevHistoryRecord = latestRecordBeforeScan;
-            } else if (history.length >= 2) {
-              prevHistoryRecord = history[history.length - 2];
-            } else {
-              prevHistoryRecord = latestRecordBeforeScan;
-            }
-          }
-          const prevNumericPrice =
-            prevHistoryRecord && prevHistoryRecord.price !== null && prevHistoryRecord.price !== undefined && !isNaN(parseFloat(prevHistoryRecord.price))
-              ? parseFloat(prevHistoryRecord.price)
+          // history is sorted ascending (oldest first). Compare against the very first scan ever recorded.
+          const firstHistoryRecord = latestRecordBeforeScan && history.length > 0 ? history[0] : null;
+          const firstNumericPrice =
+            firstHistoryRecord &&
+            firstHistoryRecord.price !== null &&
+            firstHistoryRecord.price !== undefined &&
+            Number.isFinite(parseFloat(firstHistoryRecord.price))
+              ? parseFloat(firstHistoryRecord.price)
               : null;
 
           const scanEventPayload = {
             cardId,
             tcg,
             price: effectiveScannedPrice,
-            previousPrice: prevNumericPrice,
-            previousScannedAt: prevHistoryRecord?.scanned_at || null,
+            firstPrice: firstNumericPrice,
+            firstScannedAt: firstHistoryRecord?.scanned_at || null,
+            previousPrice: firstNumericPrice,
+            previousScannedAt: firstHistoryRecord?.scanned_at || null,
             condition: matchedCondition || condition || 'NM',
             language: matchedLanguage || language || 'EN',
             sellerCountry: matchedCountry || sellerCountry || 'DE',
@@ -687,14 +681,16 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         };
 
         // 1. Locate target record (exact filter match first, then graceful fallbacks)
-        const candidateQueries = [
-          `${SUPABASE_URL}/rest/v1/price_history?tcg=eq.${encodeURIComponent(tcg)}&card_id=eq.${encodeURIComponent(cardId)}&condition=eq.${encodeURIComponent(condition)}&language=eq.${encodeURIComponent(language)}&seller_country=eq.${encodeURIComponent(sellerCountry)}&order=scanned_at.${orderDir}&limit=1`,
-          `${SUPABASE_URL}/rest/v1/price_history?card_id=eq.${encodeURIComponent(cardId)}&condition=eq.${encodeURIComponent(condition)}&seller_country=eq.${encodeURIComponent(sellerCountry)}&order=scanned_at.${orderDir}&limit=1`,
-          `${SUPABASE_URL}/rest/v1/price_history?card_id=eq.${encodeURIComponent(cardId)}&order=scanned_at.${orderDir}&limit=1`
+        const baseFilterQueries = [
+          `${SUPABASE_URL}/rest/v1/price_history?tcg=eq.${encodeURIComponent(tcg)}&card_id=eq.${encodeURIComponent(cardId)}&condition=eq.${encodeURIComponent(condition)}&language=eq.${encodeURIComponent(language)}&seller_country=eq.${encodeURIComponent(sellerCountry)}`,
+          `${SUPABASE_URL}/rest/v1/price_history?card_id=eq.${encodeURIComponent(cardId)}&condition=eq.${encodeURIComponent(condition)}&seller_country=eq.${encodeURIComponent(sellerCountry)}`,
+          `${SUPABASE_URL}/rest/v1/price_history?card_id=eq.${encodeURIComponent(cardId)}`
         ];
 
         let targetRecord = null;
-        for (const qUrl of candidateQueries) {
+        let matchedBaseFilter = baseFilterQueries[0];
+        for (const baseFilter of baseFilterQueries) {
+          const qUrl = `${baseFilter}&order=scanned_at.${orderDir}&limit=1`;
           const qRes = await fetch(qUrl, {
             method: "GET",
             cache: "no-store",
@@ -705,6 +701,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             const rows = await qRes.json();
             if (Array.isArray(rows) && rows.length > 0) {
               targetRecord = rows[0];
+              matchedBaseFilter = baseFilter;
               break;
             }
           }
@@ -861,29 +858,69 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         };
         await chrome.storage.local.set({ manual_scan_locks: existingLocks }).catch(() => {});
 
-        // Broadcast manual override scan event so open Webapp tabs reflect the updated CM price
+        // Broadcast manual override scan event with first-scan baseline so open Webapp tabs reflect the updated CM price
         const { last_clicked_card_meta: ovrCardMeta = null } = await chrome.storage.local
           .get('last_clicked_card_meta')
           .catch(() => ({}));
         const isOvrMetaFresh = Boolean(
           ovrCardMeta && ovrCardMeta.openedAt && (Date.now() - ovrCardMeta.openedAt) < 10 * 60 * 1000
         );
-        const ovrPrevPrice =
-          targetRecord && targetRecord.price !== null && targetRecord.price !== undefined && !isNaN(parseFloat(targetRecord.price))
-            ? parseFloat(targetRecord.price)
-            : null;
+
+        let oppositeRecord = null;
+        const oppositeDir = target === "first" ? "desc" : "asc";
+        try {
+          const oppRes = await fetch(`${matchedBaseFilter}&order=scanned_at.${oppositeDir}&limit=1`, {
+            method: "GET",
+            cache: "no-store",
+            credentials: "omit",
+            headers: queryHeaders
+          });
+          if (oppRes.ok) {
+            const oppRows = await oppRes.json();
+            if (Array.isArray(oppRows) && oppRows.length > 0) {
+              oppositeRecord = oppRows[0];
+            }
+          }
+        } catch (e) {}
+
+        const isDistinctOpposite = Boolean(
+          oppositeRecord &&
+          (savedRecord?.id === undefined || oppositeRecord.id !== savedRecord.id) &&
+          Number.isFinite(parseFloat(oppositeRecord.price))
+        );
+
+        let broadcastPrice = numericPrice;
+        let broadcastScannedAt = savedRecord?.scanned_at || new Date().toISOString();
+        let baselinePrice = null;
+        let baselineScannedAt = null;
+
+        if (target === "latest") {
+          if (isDistinctOpposite) {
+            baselinePrice = parseFloat(oppositeRecord.price);
+            baselineScannedAt = oppositeRecord.scanned_at || null;
+          }
+        } else if (isDistinctOpposite) {
+          // Editing the first scan keeps the newest scan as current price and uses the new first scan as baseline
+          broadcastPrice = parseFloat(oppositeRecord.price);
+          broadcastScannedAt = oppositeRecord.scanned_at || broadcastScannedAt;
+          baselinePrice = numericPrice;
+          baselineScannedAt = savedRecord?.scanned_at || null;
+        }
+
         await chrome.storage.local.set({
           last_cm_scan_event: {
             cardId,
             tcg,
-            price: numericPrice,
-            previousPrice: ovrPrevPrice,
-            previousScannedAt: targetRecord?.scanned_at || null,
+            price: broadcastPrice,
+            firstPrice: baselinePrice,
+            firstScannedAt: baselineScannedAt,
+            previousPrice: baselinePrice,
+            previousScannedAt: baselineScannedAt,
             condition: effCond,
             language: effLang,
             sellerCountry: effCountry,
             comment: dbComment,
-            scannedAt: savedRecord?.scanned_at || new Date().toISOString(),
+            scannedAt: broadcastScannedAt,
             cardCode: (isOvrMetaFresh && ovrCardMeta?.cardCode) ? ovrCardMeta.cardCode : null,
             bulkItemId: (isOvrMetaFresh && ovrCardMeta?.bulkItemId) ? ovrCardMeta.bulkItemId : null,
             ts: Date.now()

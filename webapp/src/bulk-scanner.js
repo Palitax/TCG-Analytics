@@ -71,8 +71,8 @@ function parseRecordFilterTuple(record) {
   return { cond, country, lang };
 }
 
-function selectPreviousHistoryRecord(latestRecord, rows = []) {
-  if (!latestRecord || !Array.isArray(rows) || rows.length < 2) return null;
+export function selectBaselineHistoryRecord(latestRecord, rows = []) {
+  if (!latestRecord || !Array.isArray(rows) || rows.length === 0) return null;
   const normCardId = String(latestRecord.card_id || '').trim().toLowerCase();
   if (!normCardId) return null;
 
@@ -92,23 +92,37 @@ function selectPreviousHistoryRecord(latestRecord, rows = []) {
 
   if (candidates.length === 0) return null;
 
+  // Explicitly sort ascending (oldest first) so baseline selection is independent of input order
+  candidates.sort((a, b) => {
+    const tA = a.scanned_at ? new Date(a.scanned_at).getTime() : Infinity;
+    const tB = b.scanned_at ? new Date(b.scanned_at).getTime() : Infinity;
+    const validA = Number.isFinite(tA);
+    const validB = Number.isFinite(tB);
+    if (validA && validB && tA !== tB) return tA - tB;
+    if (validA !== validB) return validA ? -1 : 1;
+    const idA = Number(a.id);
+    const idB = Number(b.id);
+    if (Number.isFinite(idA) && Number.isFinite(idB) && idA !== idB) return idA - idB;
+    return String(a.id ?? '').localeCompare(String(b.id ?? ''));
+  });
+
   const latestFilter = parseRecordFilterTuple(latestRecord);
 
-  // 1. Exact same condition + language + seller country
+  // 1. Oldest entry with exact same condition + language + seller country
   const exactFilterMatch = candidates.find((row) => {
     const f = parseRecordFilterTuple(row);
     return f.cond === latestFilter.cond && f.lang === latestFilter.lang && f.country === latestFilter.country;
   });
   if (exactFilterMatch) return exactFilterMatch;
 
-  // 2. Same condition + language (e.g. seller country filter widened)
+  // 2. Oldest entry with same condition + language (e.g. seller country filter widened)
   const condLangMatch = candidates.find((row) => {
     const f = parseRecordFilterTuple(row);
     return f.cond === latestFilter.cond && f.lang === latestFilter.lang;
   });
   if (condLangMatch) return condLangMatch;
 
-  // 3. Fallback to most recent prior entry for the exact same card_id
+  // 3. Fallback to oldest prior entry for the exact same card_id
   return candidates[0];
 }
 
@@ -445,6 +459,7 @@ export class BulkScanner {
 
       // Helper to execute safe PostgREST Cardmarket `price_history` queries (excluding `/Manual/` pseudo-rows)
       let matchedHistoryRows = null;
+      let matchedQueryFilter = null;
       const queryPriceHistory = async (filterParam, validator = null) => {
         if (!filterParam || typeof filterParam !== 'string') return null;
         const safeFilter = filterParam.includes('=') ? filterParam : `card_id=ilike.${filterParam}`;
@@ -468,11 +483,13 @@ export class BulkScanner {
             if (Array.isArray(data) && data.length > 0) {
               if (!validator) {
                 matchedHistoryRows = data;
+                matchedQueryFilter = safeFilter;
                 return data[0];
               }
               for (const row of data) {
                 if (validator(row)) {
                   matchedHistoryRows = data;
+                  matchedQueryFilter = safeFilter;
                   return row;
                 }
               }
@@ -640,21 +657,21 @@ export class BulkScanner {
           item.lastCheckRelative = formatRelativeDate(bestRecord.scanned_at);
           item.filterInfo = formatFilterInfo(bestRecord.comment) || defaultFilterInfo;
 
-          // Resolve previous price entry for exact same card_id to compute price delta
-          let prevRecord = selectPreviousHistoryRecord(bestRecord, matchedHistoryRows || []);
-          if (
-            !prevRecord &&
-            bestRecord.card_id &&
-            !bestRecord.card_id.startsWith('/Manual/') &&
+          // Resolve initial baseline (first recorded scan) for exact same card_id to compute long-term price delta
+          const hasCompleteCardHistory =
             Array.isArray(matchedHistoryRows) &&
-            matchedHistoryRows.length >= 20
-          ) {
+            matchedHistoryRows.length < 20 &&
+            !(matchedQueryFilter && matchedQueryFilter.includes('comment.'));
+
+          let baselineRecord = null;
+          if (hasCompleteCardHistory) {
+            baselineRecord = selectBaselineHistoryRecord(bestRecord, matchedHistoryRows || []);
+          } else if (bestRecord.card_id && !bestRecord.card_id.startsWith('/Manual/')) {
             try {
               const controller = new AbortController();
               const timeoutId = setTimeout(() => controller.abort(), 2500);
-              const exactUrl = `${SUPABASE_URL}/rest/v1/price_history?select=id,price,scanned_at,comment,card_id,condition,language,seller_country&card_id=eq.${encodeURIComponent(
-                bestRecord.card_id
-              )}&order=scanned_at.desc&limit=10`;
+              const encCardId = encodeURIComponent(bestRecord.card_id);
+              const exactUrl = `${SUPABASE_URL}/rest/v1/price_history?select=id,price,scanned_at,comment,card_id,condition,language,seller_country&card_id=eq.${encCardId}&order=scanned_at.asc&limit=50`;
               const exactResp = await fetch(exactUrl, {
                 signal: controller.signal,
                 headers: {
@@ -666,19 +683,68 @@ export class BulkScanner {
               clearTimeout(timeoutId);
               if (exactResp.ok) {
                 const exactRows = await exactResp.json();
-                prevRecord = selectPreviousHistoryRecord(bestRecord, exactRows);
+                baselineRecord = selectBaselineHistoryRecord(bestRecord, exactRows);
+
+                // If truncated at 50 rows and the chosen baseline does not match the exact filter tuple, try a targeted limit=1 query
+                const bestFilter = parseRecordFilterTuple(bestRecord);
+                const chosenFilter = baselineRecord ? parseRecordFilterTuple(baselineRecord) : null;
+                const isExactTupleMatch =
+                  chosenFilter &&
+                  chosenFilter.cond === bestFilter.cond &&
+                  chosenFilter.lang === bestFilter.lang &&
+                  chosenFilter.country === bestFilter.country;
+                if (
+                  Array.isArray(exactRows) &&
+                  exactRows.length >= 50 &&
+                  !isExactTupleMatch &&
+                  bestRecord.condition &&
+                  bestRecord.language &&
+                  bestRecord.seller_country
+                ) {
+                  try {
+                    const tupleController = new AbortController();
+                    const tupleTimeoutId = setTimeout(() => tupleController.abort(), 2500);
+                    const tupleUrl = `${SUPABASE_URL}/rest/v1/price_history?select=id,price,scanned_at,comment,card_id,condition,language,seller_country&card_id=eq.${encCardId}&condition=eq.${encodeURIComponent(
+                      bestRecord.condition
+                    )}&language=eq.${encodeURIComponent(
+                      bestRecord.language
+                    )}&seller_country=eq.${encodeURIComponent(
+                      bestRecord.seller_country
+                    )}&order=scanned_at.asc&limit=1`;
+                    const tupleResp = await fetch(tupleUrl, {
+                      signal: tupleController.signal,
+                      headers: {
+                        apikey: SUPABASE_ANON_KEY,
+                        Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+                      },
+                      credentials: 'omit',
+                    });
+                    clearTimeout(tupleTimeoutId);
+                    if (tupleResp.ok) {
+                      const tupleRows = await tupleResp.json();
+                      const exactTupleBaseline = selectBaselineHistoryRecord(bestRecord, tupleRows);
+                      if (exactTupleBaseline) baselineRecord = exactTupleBaseline;
+                    }
+                  } catch (e) {}
+                }
+              } else {
+                baselineRecord = selectBaselineHistoryRecord(bestRecord, matchedHistoryRows || []);
               }
-            } catch (e) {}
+            } catch (e) {
+              baselineRecord = selectBaselineHistoryRecord(bestRecord, matchedHistoryRows || []);
+            }
+          } else {
+            baselineRecord = selectBaselineHistoryRecord(bestRecord, matchedHistoryRows || []);
           }
 
-          if (prevRecord && item.lastPrice !== null) {
-            const prevPriceNum = parseFloat(prevRecord.price);
-            if (Number.isFinite(prevPriceNum)) {
-              item.previousPrice = prevPriceNum;
-              item.previousScannedAt = prevRecord.scanned_at || null;
-              item.previousCheckDate = formatTimestamp(prevRecord.scanned_at);
-              item.previousCheckRelative = formatRelativeDate(prevRecord.scanned_at);
-              item.priceDelta = computePriceDelta(item.lastPrice, prevPriceNum, {
+          if (baselineRecord && item.lastPrice !== null) {
+            const baselinePriceNum = parseFloat(baselineRecord.price);
+            if (Number.isFinite(baselinePriceNum)) {
+              item.previousPrice = baselinePriceNum;
+              item.previousScannedAt = baselineRecord.scanned_at || null;
+              item.previousCheckDate = formatTimestamp(baselineRecord.scanned_at);
+              item.previousCheckRelative = formatRelativeDate(baselineRecord.scanned_at);
+              item.priceDelta = computePriceDelta(item.lastPrice, baselinePriceNum, {
                 previousDate: item.previousCheckDate,
                 previousRelative: item.previousCheckRelative,
                 previousScannedAt: item.previousScannedAt,
@@ -790,21 +856,68 @@ export class BulkScanner {
     const existingRelative = previousSnapshot?.checkRelative ?? item.lastCheckRelative ?? null;
     const existingScannedAt = previousSnapshot?.scannedAt ?? item.lastScannedAt ?? null;
 
-    const eventPrevPrice =
-      scanEvent.previousPrice !== null && scanEvent.previousPrice !== undefined && !isNaN(Number(scanEvent.previousPrice))
+    const hasEventFirstPrice =
+      scanEvent.firstPrice !== null &&
+      scanEvent.firstPrice !== undefined &&
+      Number.isFinite(Number(scanEvent.firstPrice));
+    const hasEventPrevPrice =
+      scanEvent.previousPrice !== null &&
+      scanEvent.previousPrice !== undefined &&
+      Number.isFinite(Number(scanEvent.previousPrice));
+
+    const eventBaselinePrice = hasEventFirstPrice
+      ? Number(scanEvent.firstPrice)
+      : hasEventPrevPrice
         ? Number(scanEvent.previousPrice)
         : null;
+    const eventBaselineScannedAt = hasEventFirstPrice
+      ? (scanEvent.firstScannedAt || null)
+      : hasEventPrevPrice
+        ? (scanEvent.previousScannedAt || null)
+        : null;
 
-    const resolvedPrevPrice = eventPrevPrice !== null ? eventPrevPrice : existingPrice;
-    const resolvedPrevScannedAt = eventPrevPrice !== null ? (scanEvent.previousScannedAt || null) : existingScannedAt;
-    const resolvedPrevDate =
-      eventPrevPrice !== null
-        ? (scanEvent.previousScannedAt ? formatTimestamp(scanEvent.previousScannedAt) : null)
-        : existingDate;
-    const resolvedPrevRelative =
-      eventPrevPrice !== null
-        ? (scanEvent.previousScannedAt ? formatRelativeDate(scanEvent.previousScannedAt) : null)
-        : existingRelative;
+    const existingBaselinePrice =
+      previousSnapshot &&
+      previousSnapshot.baselinePrice !== null &&
+      previousSnapshot.baselinePrice !== undefined &&
+      Number.isFinite(Number(previousSnapshot.baselinePrice))
+        ? Number(previousSnapshot.baselinePrice)
+        : (item.previousPrice !== null && item.previousPrice !== undefined && Number.isFinite(Number(item.previousPrice))
+          ? Number(item.previousPrice)
+          : null);
+    const existingBaselineDate = previousSnapshot?.baselineCheckDate ?? item.previousCheckDate ?? null;
+    const existingBaselineRelative = previousSnapshot?.baselineCheckRelative ?? item.previousCheckRelative ?? null;
+    const existingBaselineScannedAt = previousSnapshot?.baselineScannedAt ?? item.previousScannedAt ?? null;
+
+    const eventExplicitlyHasNoBaseline =
+      eventBaselinePrice === null &&
+      'firstPrice' in scanEvent &&
+      scanEvent.firstPrice === null &&
+      (previousSnapshot?.source === 'cm_db' || previousSnapshot?.source === 'cm_live' || item.priceSource === 'cm_db' || item.priceSource === 'cm_live');
+
+    let resolvedPrevPrice = null;
+    let resolvedPrevScannedAt = null;
+    let resolvedPrevDate = null;
+    let resolvedPrevRelative = null;
+
+    if (eventBaselinePrice !== null) {
+      resolvedPrevPrice = eventBaselinePrice;
+      resolvedPrevScannedAt = eventBaselineScannedAt;
+      resolvedPrevDate = eventBaselineScannedAt ? formatTimestamp(eventBaselineScannedAt) : null;
+      resolvedPrevRelative = eventBaselineScannedAt ? formatRelativeDate(eventBaselineScannedAt) : null;
+    } else if (!eventExplicitlyHasNoBaseline) {
+      if (existingBaselinePrice !== null) {
+        resolvedPrevPrice = existingBaselinePrice;
+        resolvedPrevScannedAt = existingBaselineScannedAt;
+        resolvedPrevDate = existingBaselineDate;
+        resolvedPrevRelative = existingBaselineRelative;
+      } else {
+        resolvedPrevPrice = existingPrice;
+        resolvedPrevScannedAt = existingScannedAt;
+        resolvedPrevDate = existingDate;
+        resolvedPrevRelative = existingRelative;
+      }
+    }
 
     item.status = 'matched';
     item.priceSource = 'cm_live';
@@ -981,7 +1094,7 @@ function formatFilterInfo(comment) {
   return comment;
 }
 
-function formatRelativeDate(isoString) {
+export function formatRelativeDate(isoString) {
   if (!isoString) return null;
   try {
     const d = new Date(isoString);
@@ -1000,7 +1113,7 @@ function formatRelativeDate(isoString) {
   }
 }
 
-function formatTimestamp(isoString) {
+export function formatTimestamp(isoString) {
   if (!isoString) return null;
   try {
     const d = new Date(isoString);

@@ -1,7 +1,7 @@
 import { supabase, SUPABASE_URL, SUPABASE_ANON_KEY } from './supabase.js';
 import { animate } from 'motion';
 import { Chart, registerables } from 'chart.js';
-import { BulkScanner, computePriceDelta } from './bulk-scanner.js';
+import { BulkScanner, computePriceDelta, formatTimestamp, formatRelativeDate } from './bulk-scanner.js';
 import { SetBuilder, calculateMaxPossibleSets, getCardIdentityKey } from './set-builder.js';
 import { StreamOverlay } from './stream-overlay.js';
 import { extractCardCode, parseCardCodeComponents } from './csv-parser.js';
@@ -221,21 +221,37 @@ function getBulkDeltaPresentation(item, mode = bulkDeltaDisplayMode) {
         : 'is-flat';
 
   const prevAgeLabel = formatBulkRelativeGerman(delta.previousRelative, delta.previousDate);
-  const prevAgeSuffix = prevAgeLabel ? ` (${prevAgeLabel})` : '';
+  const dateOnly = typeof delta.previousDate === 'string' ? delta.previousDate.split(' ')[0] : '';
+  const ageDetail =
+    dateOnly && prevAgeLabel && dateOnly !== prevAgeLabel
+      ? `${dateOnly} · ${prevAgeLabel}`
+      : (prevAgeLabel || dateOnly);
+  const prevAgeSuffix = ageDetail ? ` (${ageDetail})` : '';
   const prevFormatted = formatBulkEuro(delta.previousPrice);
   const currFormatted = formatBulkEuro(delta.currentPrice);
   const toggleHint = useEur ? 'Klick für Anzeige in %' : 'Klick für Anzeige in €';
+  const isFallbackEstimate = delta.source === 'tcggo_fallback' || delta.source === 's3_fallback';
 
   let tooltip = '';
   let ariaLabel = '';
   if (delta.direction === 'unchanged') {
-    tooltip = `Preis unverändert: ${currFormatted} vs. ${prevFormatted}${prevAgeSuffix} • ${toggleHint}`;
-    ariaLabel = `${displayText} – Preis unverändert gegenüber ${prevFormatted}. ${toggleHint}`;
+    if (isFallbackEstimate) {
+      tooltip = `Preis unverändert: ${currFormatted} vs. ${prevFormatted}${prevAgeSuffix} • ${toggleHint}`;
+      ariaLabel = `${displayText} – Preis unverändert gegenüber ${prevFormatted}. ${toggleHint}`;
+    } else {
+      tooltip = `Preis unverändert seit erstem Scan: ${currFormatted} (${prevFormatted}${prevAgeSuffix}) • ${toggleHint}`;
+      ariaLabel = `${displayText} – Preis unverändert seit erstem Scan (${prevFormatted}). ${toggleHint}`;
+    }
   } else {
     const dirWord = delta.direction === 'up' ? 'gestiegen' : 'gesunken';
     const pairSummary = pctText ? `${eurText} / ${pctText}` : eurText;
-    tooltip = `Vorher: ${prevFormatted}${prevAgeSuffix} → Jetzt: ${currFormatted} (${pairSummary}) • ${toggleHint}`;
-    ariaLabel = `${displayText} – Preis ${dirWord} von ${prevFormatted} auf ${currFormatted}. ${toggleHint}`;
+    if (isFallbackEstimate) {
+      tooltip = `Vorher: ${prevFormatted}${prevAgeSuffix} → Jetzt: ${currFormatted} (${pairSummary}) • ${toggleHint}`;
+      ariaLabel = `${displayText} – Preis ${dirWord} von ${prevFormatted} auf ${currFormatted}. ${toggleHint}`;
+    } else {
+      tooltip = `Erster Scan: ${prevFormatted}${prevAgeSuffix} → Jetzt: ${currFormatted} (${pairSummary}) • ${toggleHint}`;
+      ariaLabel = `${displayText} – Preis ${dirWord} seit erstem Scan (${prevFormatted} auf ${currFormatted}). ${toggleHint}`;
+    }
   }
 
   let iconSvg = '';
@@ -401,7 +417,15 @@ async function refreshBulkItemsFromExternalCm({ triggerEvent = null, fromFocusRe
         checkDate: item.lastCheckDate || null,
         checkRelative: item.lastCheckRelative || null,
         scannedAt: item.lastScannedAt || null,
-        source: item.priceSource || null
+        source: item.priceSource || null,
+        baselinePrice:
+          item.previousPrice !== null && item.previousPrice !== undefined && Number.isFinite(Number(item.previousPrice))
+            ? Number(item.previousPrice)
+            : null,
+        baselineCheckDate: item.previousCheckDate || null,
+        baselineCheckRelative: item.previousCheckRelative || null,
+        baselineScannedAt: item.previousScannedAt || null,
+        baselineSource: item.priceDelta?.source || null
       };
 
       const findEventForEntry = () => {
@@ -463,33 +487,90 @@ async function refreshBulkItemsFromExternalCm({ triggerEvent = null, fromFocusRe
 
       const nowHasPrice = hasBulkCardmarketPrice(item);
 
-      // Ensure delta is populated even when DB only had 1 scan (e.g., 24h cooldown unchanged check, or upgraded from S3 guide)
+      // Ensure delta is populated against the first-scan baseline even when DB only had 1 scan (e.g., 24h cooldown or upgraded from S3/TCGGO)
       if (nowHasPrice && !item.isManualPrice && !item.priceDelta) {
-        const fallbackPrevPrice =
-          matchedEvUsed && matchedEvUsed.previousPrice !== null && matchedEvUsed.previousPrice !== undefined && !isNaN(Number(matchedEvUsed.previousPrice))
+        const hasEvFirst =
+          matchedEvUsed &&
+          matchedEvUsed.firstPrice !== null &&
+          matchedEvUsed.firstPrice !== undefined &&
+          Number.isFinite(Number(matchedEvUsed.firstPrice));
+        const hasEvPrev =
+          matchedEvUsed &&
+          matchedEvUsed.previousPrice !== null &&
+          matchedEvUsed.previousPrice !== undefined &&
+          Number.isFinite(Number(matchedEvUsed.previousPrice));
+
+        const evBaselinePrice = hasEvFirst
+          ? Number(matchedEvUsed.firstPrice)
+          : hasEvPrev
             ? Number(matchedEvUsed.previousPrice)
-            : beforeSnapshot.price;
-        if (fallbackPrevPrice !== null && (matchedEvUsed || item.lastCheckDate !== beforeSnapshot.checkDate || Math.abs(Number(item.lastPrice) - fallbackPrevPrice) > 0.004)) {
-          item.previousPrice = fallbackPrevPrice;
-          item.previousCheckDate = beforeSnapshot.checkDate;
-          item.previousCheckRelative =
+            : null;
+        const evBaselineScannedAt = hasEvFirst
+          ? (matchedEvUsed.firstScannedAt || matchedEvUsed.previousScannedAt || null)
+          : hasEvPrev
+            ? (matchedEvUsed.previousScannedAt || null)
+            : null;
+
+        const eventExplicitlyHasNoBaseline = Boolean(
+          matchedEvUsed &&
+          'firstPrice' in matchedEvUsed &&
+          matchedEvUsed.firstPrice === null &&
+          (beforeSnapshot.source === 'cm_db' || beforeSnapshot.source === 'cm_live')
+        );
+
+        let fallbackPrevPrice = null;
+        let fallbackCheckDate = null;
+        let fallbackCheckRelative = null;
+        let fallbackScannedAt = null;
+        let fallbackSource = 'live_sync';
+
+        if (evBaselinePrice !== null) {
+          fallbackPrevPrice = evBaselinePrice;
+          fallbackScannedAt = evBaselineScannedAt;
+          fallbackCheckDate = evBaselineScannedAt ? formatTimestamp(evBaselineScannedAt) : null;
+          fallbackCheckRelative = evBaselineScannedAt ? formatRelativeDate(evBaselineScannedAt) : null;
+          fallbackSource = 'live_sync';
+        } else if (beforeSnapshot.baselinePrice !== null) {
+          fallbackPrevPrice = beforeSnapshot.baselinePrice;
+          fallbackScannedAt = beforeSnapshot.baselineScannedAt;
+          fallbackCheckDate = beforeSnapshot.baselineCheckDate;
+          fallbackCheckRelative = beforeSnapshot.baselineCheckRelative;
+          fallbackSource = beforeSnapshot.baselineSource || 'live_sync';
+        } else if (
+          !eventExplicitlyHasNoBaseline &&
+          beforeSnapshot.price !== null &&
+          (matchedEvUsed ||
+            item.lastCheckDate !== beforeSnapshot.checkDate ||
+            Math.abs(Number(item.lastPrice) - beforeSnapshot.price) > 0.004)
+        ) {
+          fallbackPrevPrice = beforeSnapshot.price;
+          fallbackScannedAt = beforeSnapshot.scannedAt;
+          fallbackCheckDate = beforeSnapshot.checkDate;
+          fallbackCheckRelative =
             beforeSnapshot.checkRelative ||
             (beforeSnapshot.source === 'tcggo'
               ? 'TCGGO NM'
               : beforeSnapshot.source === 'cm_s3_guide'
                 ? 'CM S3 Guide'
                 : null);
-          item.previousScannedAt = beforeSnapshot.scannedAt;
+          fallbackSource =
+            beforeSnapshot.source === 'tcggo'
+              ? 'tcggo_fallback'
+              : beforeSnapshot.source === 'cm_s3_guide'
+                ? 's3_fallback'
+                : 'live_sync';
+        }
+
+        if (fallbackPrevPrice !== null) {
+          item.previousPrice = fallbackPrevPrice;
+          item.previousCheckDate = fallbackCheckDate;
+          item.previousCheckRelative = fallbackCheckRelative;
+          item.previousScannedAt = fallbackScannedAt;
           item.priceDelta = computePriceDelta(item.lastPrice, fallbackPrevPrice, {
             previousDate: item.previousCheckDate,
             previousRelative: item.previousCheckRelative,
             previousScannedAt: item.previousScannedAt,
-            source:
-              beforeSnapshot.source === 'tcggo'
-                ? 'tcggo_fallback'
-                : beforeSnapshot.source === 'cm_s3_guide'
-                  ? 's3_fallback'
-                  : 'live_sync'
+            source: fallbackSource
           });
         }
       }
@@ -5633,34 +5714,55 @@ function renderBulkScanTab(container) {
             checkDate: it.lastCheckDate || null,
             checkRelative: it.lastCheckRelative || null,
             scannedAt: it.lastScannedAt || null,
-            source: it.priceSource || null
+            source: it.priceSource || null,
+            baselinePrice:
+              it.previousPrice !== null && it.previousPrice !== undefined && Number.isFinite(Number(it.previousPrice))
+                ? Number(it.previousPrice)
+                : null,
+            baselineCheckDate: it.previousCheckDate || null,
+            baselineCheckRelative: it.previousCheckRelative || null,
+            baselineScannedAt: it.previousScannedAt || null,
+            baselineSource: it.priceDelta?.source || null
           };
           await bulkScannerInstance.enrichItemWithMarketData(it);
           const nowHas = hasBulkCardmarketPrice(it);
           const dateChanged = it.lastCheckDate !== beforeSnap.checkDate;
           const priceChanged = nowHas && beforeSnap.price !== null && Math.abs(Number(it.lastPrice) - beforeSnap.price) > 0.004;
-          if (nowHas && !it.isManualPrice && !it.priceDelta && beforeSnap.price !== null && (priceChanged || dateChanged)) {
-            it.previousPrice = beforeSnap.price;
-            it.previousCheckDate = beforeSnap.checkDate;
-            it.previousCheckRelative =
-              beforeSnap.checkRelative ||
-              (beforeSnap.source === 'tcggo'
-                ? 'TCGGO NM'
-                : beforeSnap.source === 'cm_s3_guide'
-                  ? 'CM S3 Guide'
-                  : null);
-            it.previousScannedAt = beforeSnap.scannedAt;
-            it.priceDelta = computePriceDelta(it.lastPrice, beforeSnap.price, {
-              previousDate: it.previousCheckDate,
-              previousRelative: it.previousCheckRelative,
-              previousScannedAt: it.previousScannedAt,
-              source:
-                beforeSnap.source === 'tcggo'
-                  ? 'tcggo_fallback'
+          if (nowHas && !it.isManualPrice && !it.priceDelta && (priceChanged || dateChanged)) {
+            if (beforeSnap.baselinePrice !== null) {
+              it.previousPrice = beforeSnap.baselinePrice;
+              it.previousCheckDate = beforeSnap.baselineCheckDate;
+              it.previousCheckRelative = beforeSnap.baselineCheckRelative;
+              it.previousScannedAt = beforeSnap.baselineScannedAt;
+              it.priceDelta = computePriceDelta(it.lastPrice, beforeSnap.baselinePrice, {
+                previousDate: it.previousCheckDate,
+                previousRelative: it.previousCheckRelative,
+                previousScannedAt: it.previousScannedAt,
+                source: beforeSnap.baselineSource || 'live_sync'
+              });
+            } else if (beforeSnap.price !== null) {
+              it.previousPrice = beforeSnap.price;
+              it.previousCheckDate = beforeSnap.checkDate;
+              it.previousCheckRelative =
+                beforeSnap.checkRelative ||
+                (beforeSnap.source === 'tcggo'
+                  ? 'TCGGO NM'
                   : beforeSnap.source === 'cm_s3_guide'
-                    ? 's3_fallback'
-                    : 'live_sync'
-            });
+                    ? 'CM S3 Guide'
+                    : null);
+              it.previousScannedAt = beforeSnap.scannedAt;
+              it.priceDelta = computePriceDelta(it.lastPrice, beforeSnap.price, {
+                previousDate: it.previousCheckDate,
+                previousRelative: it.previousCheckRelative,
+                previousScannedAt: it.previousScannedAt,
+                source:
+                  beforeSnap.source === 'tcggo'
+                    ? 'tcggo_fallback'
+                    : beforeSnap.source === 'cm_s3_guide'
+                      ? 's3_fallback'
+                      : 'live_sync'
+              });
+            }
           }
           if (nowHas && (beforeSnap.price === null || priceChanged || dateChanged)) {
             bulkRecentlyRefreshedIds.add(it.id);
